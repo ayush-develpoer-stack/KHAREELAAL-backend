@@ -31,7 +31,7 @@
     "seed:demo-ads:clear": "tsx src/scripts/seed-demo-ads.ts --clear"
   },
   "engines": {
-    "node": ">=20"
+    "node": "24.x"
   },
   "dependencies": {
     "bcryptjs": "^3.0.3",
