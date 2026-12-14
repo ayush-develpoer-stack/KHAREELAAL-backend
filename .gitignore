@@ -1,0 +1,19 @@
+node_modules/
+dist/
+coverage/
+*.tsbuildinfo
+*.log
+logs/
+
+# Environment files (real values never go to Git; *.example files are committed)
+.env
+.env.local
+.env.*.local
+.env.development
+.env.production
+
+# Local MongoDB data and local uploads (npm run dev:memory, LOCAL_UPLOADS_DIR)
+.data/
+
+.DS_Store
+Thumbs.db

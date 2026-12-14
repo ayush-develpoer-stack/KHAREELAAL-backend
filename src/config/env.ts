@@ -1,0 +1,139 @@
+import path from 'node:path';
+import fs from 'node:fs';
+import dotenv from 'dotenv';
+import { z } from 'zod';
+
+/**
+ * Load environment files in priority order:
+ *   .env.<NODE_ENV>.local → .env.<NODE_ENV> → .env.local → .env
+ * The first file that gives a key a NON-EMPTY value wins; an empty line such as
+ * `CLOUDINARY_API_KEY=` in .env.development no longer hides the real value in .env.
+ * Values already present in process.env always win.
+ */
+const nodeEnv = process.env.NODE_ENV || 'development';
+const root = path.resolve(__dirname, '..', '..');
+const fromFiles: Record<string, string> = {};
+for (const file of [`.env.${nodeEnv}.local`, `.env.${nodeEnv}`, '.env.local', '.env']) {
+  const full = path.join(root, file);
+  if (!fs.existsSync(full)) continue;
+  for (const [key, value] of Object.entries(dotenv.parse(fs.readFileSync(full)))) {
+    if (fromFiles[key] === undefined || (fromFiles[key] === '' && value !== '')) fromFiles[key] = value;
+  }
+}
+for (const [key, value] of Object.entries(fromFiles)) {
+  // A variable set in the real environment wins even when empty (tests use that to disable providers).
+  if (process.env[key] === undefined) process.env[key] = value;
+}
+
+const optionalString = z
+  .string()
+  .optional()
+  .transform((v) => (v && v.trim() ? v.trim() : undefined));
+
+const schema = z.object({
+  NODE_ENV: z.enum(['development', 'production', 'test']).default('development'),
+  PORT: z.coerce.number().int().positive().default(5000),
+  FRONTEND_URL: z.string().default('http://localhost:3000'),
+  /** Demo (sample) advertisements are hidden in production unless this is 'true'. */
+  ADS_DEMO_IN_PRODUCTION: z.string().optional(),
+  /** Origin(s) of the separate admin dashboard, comma-separated. */
+  ADMIN_URL: z.string().default('http://localhost:3001'),
+  MONGODB_URI: z.string().min(1, 'MONGODB_URI is required'),
+  JWT_SECRET: z.string().min(32, 'JWT_SECRET must be at least 32 characters'),
+  JWT_EXPIRES_IN: z.string().default('7d'),
+  COOKIE_SECURE: optionalString,
+  TRUST_PROXY: z.coerce.number().int().min(0).default(1),
+
+  OPENROUTER_API_KEY: optionalString,
+  OPENROUTER_MODEL: z.string().default('openai/gpt-4o-mini'),
+  OPENROUTER_BASE_URL: z.string().url().default('https://openrouter.ai/api/v1'),
+  OPENROUTER_TIMEOUT_MS: z.coerce.number().int().positive().default(120000),
+
+  CLOUDINARY_CLOUD_NAME: optionalString,
+  CLOUDINARY_API_KEY: optionalString,
+  CLOUDINARY_API_SECRET: optionalString,
+  CLOUDINARY_FOLDER: z.string().default('khareelaal'),
+  /** Development only: store images on local disk when Cloudinary is not configured. Never used in production. */
+  LOCAL_UPLOADS_ENABLED: z.enum(['true', 'false']).optional(),
+  LOCAL_UPLOADS_DIR: z.string().default('.data/uploads'),
+  /** Address browsers use to reach this API directly (for local upload URLs). */
+  PUBLIC_API_URL: z.string().optional(),
+  MAX_UPLOAD_MB: z.coerce.number().positive().default(5),
+
+  SCHEDULER_ENABLED: z
+    .string()
+    .optional()
+    .transform((v) => v !== 'false'),
+  SCHEDULER_INTERVAL_MS: z.coerce.number().int().min(5000).default(30000),
+
+  RESEND_API_KEY: optionalString,
+  RESEND_BASE_URL: z.string().url().default('https://api.resend.com'),
+  NEWSLETTER_FROM_EMAIL: optionalString,
+  NEWSLETTER_FROM_NAME: z.string().default('KHAREELAAL'),
+  /** Minimum gap between Resend API calls (Resend applies a per-team requests-per-second limit). */
+  RESEND_MIN_INTERVAL_MS: z.coerce.number().int().min(100).default(600),
+  /** Upper bound of recipients one campaign may reach (protects the account's sending quota). */
+  NEWSLETTER_MAX_RECIPIENTS: z.coerce.number().int().positive().default(5000),
+
+  /** Rotates the privacy-preserving visitor hash; defaults to a value derived from JWT_SECRET. */
+  ANALYTICS_SALT: optionalString,
+
+  ADMIN_NAME: optionalString,
+  ADMIN_EMAIL: optionalString,
+  ADMIN_PASSWORD: optionalString,
+});
+
+const parsed = schema.safeParse(process.env);
+if (!parsed.success) {
+  console.error('❌ Invalid environment configuration:');
+  for (const issue of parsed.error.issues) console.error(`   - ${issue.path.join('.')}: ${issue.message}`);
+  process.exit(1);
+}
+
+const raw = parsed.data;
+
+function splitOrigins(value: string): string[] {
+  return value.split(',').map((o) => o.trim().replace(/\/$/, '')).filter(Boolean);
+}
+
+/** Development only: http://localhost:3001 and http://127.0.0.1:3001 are the same app; accept both. */
+function withLoopbackAliases(origins: string[]): string[] {
+  if (raw.NODE_ENV === 'production') return origins;
+  const out = new Set(origins);
+  for (const o of origins) {
+    if (/^https?:\/\/localhost(:|$)/.test(o)) out.add(o.replace('//localhost', '//127.0.0.1'));
+    if (/^https?:\/\/127\.0\.0\.1(:|$)/.test(o)) out.add(o.replace('//127.0.0.1', '//localhost'));
+  }
+  return [...out];
+}
+
+export const env = {
+  ...raw,
+  isProduction: raw.NODE_ENV === 'production',
+  adsDemoInProduction: raw.ADS_DEMO_IN_PRODUCTION === 'true',
+  /** Comma-separated list allowed, e.g. "https://site.com,https://www.site.com" */
+  frontendOrigins: splitOrigins(raw.FRONTEND_URL),
+  adminOrigins: splitOrigins(raw.ADMIN_URL),
+  /** Every browser origin allowed to call the API (public site + admin dashboard). */
+  allowedOrigins: withLoopbackAliases([...new Set([...splitOrigins(raw.FRONTEND_URL), ...splitOrigins(raw.ADMIN_URL)])]),
+  resendConfigured: Boolean(raw.RESEND_API_KEY && raw.NEWSLETTER_FROM_EMAIL),
+  cookieSecure: raw.COOKIE_SECURE ? raw.COOKIE_SECURE === 'true' : raw.NODE_ENV === 'production',
+  cloudinaryConfigured: Boolean(raw.CLOUDINARY_CLOUD_NAME && raw.CLOUDINARY_API_KEY && raw.CLOUDINARY_API_SECRET),
+  openRouterConfigured: Boolean(raw.OPENROUTER_API_KEY),
+  /**
+   * Local-disk image storage: development (and tests that opt in) only, and only while Cloudinary is
+   * not configured. Hard-off in production whatever the variable says.
+   */
+  localUploadsEnabled:
+    raw.NODE_ENV !== 'production' &&
+    !(raw.CLOUDINARY_CLOUD_NAME && raw.CLOUDINARY_API_KEY && raw.CLOUDINARY_API_SECRET) &&
+    (raw.LOCAL_UPLOADS_ENABLED ? raw.LOCAL_UPLOADS_ENABLED === 'true' : raw.NODE_ENV === 'development'),
+  /** Static /uploads is served outside production (also for demo images from npm run seed:demo). */
+  serveLocalUploads: raw.NODE_ENV !== 'production',
+  publicApiUrl: (raw.PUBLIC_API_URL || `http://localhost:${raw.PORT}`).replace(/\/$/, ''),
+};
+
+export type Env = typeof env;
+
+/** Name reported by / and /api/health. */
+export const SERVICE_NAME = 'khareelaal-api';

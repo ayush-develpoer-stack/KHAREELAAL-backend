@@ -1,0 +1,293 @@
+/**
+ * End-to-end API test against a running backend.
+ *
+ *   npm run test:e2e
+ *
+ * Env: E2E_API_URL (default http://127.0.0.1:5000), E2E_EMAIL / E2E_PASSWORD
+ * (default: ADMIN_EMAIL / ADMIN_PASSWORD from backend/.env.development).
+ * Creates and deletes its own test articles; safe to run on a dev database only.
+ */
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const envFile = path.join(here, '..', '.env.development');
+const fileEnv = fs.existsSync(envFile)
+  ? Object.fromEntries(
+      fs
+        .readFileSync(envFile, 'utf8')
+        .split(/\r?\n/)
+        .filter((l) => l && !l.startsWith('#') && l.includes('='))
+        .map((l) => [l.slice(0, l.indexOf('=')), l.slice(l.indexOf('=') + 1)]),
+    )
+  : {};
+
+const API = (process.env.E2E_API_URL || 'http://127.0.0.1:5000').replace(/\/$/, '');
+const EMAIL = process.env.E2E_EMAIL || fileEnv.ADMIN_EMAIL;
+const PASSWORD = process.env.E2E_PASSWORD || fileEnv.ADMIN_PASSWORD;
+const ORIGIN = process.env.E2E_ORIGIN || (fileEnv.ADMIN_URL || 'http://localhost:3001').split(',')[0];
+
+let passed = 0;
+let failed = 0;
+const cookies = new Map();
+const cleanup = [];
+
+function cookieHeader() {
+  return [...cookies].map(([k, v]) => `${k}=${v}`).join('; ');
+}
+
+async function call(method, url, { body, auth = true, csrf = true, raw } = {}) {
+  const headers = { Origin: ORIGIN };
+  if (body !== undefined && !raw) headers['Content-Type'] = 'application/json';
+  if (auth && cookies.size) headers.Cookie = cookieHeader();
+  if (csrf && cookies.get('kl_csrf')) headers['X-CSRF-Token'] = cookies.get('kl_csrf');
+  const res = await fetch(`${API}${url}`, { method, headers, body: raw ?? (body !== undefined ? JSON.stringify(body) : undefined) });
+  for (const c of res.headers.getSetCookie?.() || []) {
+    const [pair] = c.split(';');
+    const [k, ...v] = pair.split('=');
+    const value = v.join('=');
+    if (!value || /Expires=Thu, 01 Jan 1970/i.test(c)) cookies.delete(k);
+    else cookies.set(k, value);
+  }
+  const text = await res.text();
+  let json = null;
+  try {
+    json = text ? JSON.parse(text) : null;
+  } catch {
+    /* not json */
+  }
+  return { status: res.status, json, text };
+}
+
+function check(name, condition, info) {
+  if (condition) {
+    passed += 1;
+    console.log(`  ✔ ${name}`);
+  } else {
+    failed += 1;
+    console.log(`  ✘ ${name}`, info !== undefined ? JSON.stringify(info).slice(0, 400) : '');
+  }
+}
+
+const doc = (...paragraphs) => ({
+  type: 'doc',
+  content: paragraphs.map((t) => ({ type: 'paragraph', content: [{ type: 'text', text: t }] })),
+});
+
+async function main() {
+  console.log(`E2E against ${API}`);
+  if (!EMAIL || !PASSWORD) throw new Error('Set E2E_EMAIL / E2E_PASSWORD (or ADMIN_* in .env.development)');
+
+  console.log('\n[health & auth]');
+  const health = await call('GET', '/api/health', { auth: false });
+  check('health ok', health.status === 200 && health.json?.data?.database === 'connected', health.json);
+
+  const anon = await call('GET', '/api/articles/admin/list', { auth: false });
+  check('admin API rejects anonymous (401)', anon.status === 401, anon.status);
+
+  const bad = await call('POST', '/api/auth/login', { body: { email: EMAIL, password: 'wrong-password-1' }, auth: false });
+  check('wrong password rejected (401)', bad.status === 401, bad.json);
+
+  const login = await call('POST', '/api/auth/login', { body: { email: EMAIL, password: PASSWORD }, auth: false });
+  check('login succeeds', login.status === 200 && login.json?.data?.user?.email === EMAIL.toLowerCase(), login.json);
+  check('session + csrf cookies set', cookies.has('kl_session') && cookies.has('kl_csrf'));
+  check('password hash never returned', !JSON.stringify(login.json).includes('passwordHash'));
+
+  const me = await call('GET', '/api/auth/me');
+  check('/auth/me returns user with role and permissions', me.status === 200 && ['super_admin', 'admin'].includes(me.json?.data?.user?.role) && Array.isArray(me.json?.data?.permissions), me.json);
+
+  console.log('\n[taxonomy]');
+  const cats = await call('GET', '/api/categories', { auth: false });
+  const mp = cats.json?.data?.find((c) => c.slug === 'madhya-pradesh');
+  const bhopal = cats.json?.data?.find((c) => c.slug === 'bhopal');
+  check('seeded categories present', Boolean(mp && bhopal), cats.json?.data?.length);
+
+  console.log('\n[article lifecycle]');
+  const noCsrf = await call('POST', '/api/articles', { body: { title: 'CSRF test', category: mp._id }, csrf: false });
+  check('mutation without CSRF token rejected (403)', noCsrf.status === 403, noCsrf.json);
+
+  const unique = Date.now().toString(36);
+  const createBody = {
+    title: `[QA TEST] परीक्षण समाचार ${unique}: भोपाल में नई बस सेवा शुरू`,
+    subtitle: 'स्वचालित परीक्षण द्वारा बनाया गया लेख',
+    category: bhopal._id,
+    tags: ['परीक्षण', 'भोपाल'],
+    content: {
+      type: 'doc',
+      content: [
+        { type: 'paragraph', content: [{ type: 'text', text: 'यह एक परीक्षण लेख है जिसका उपयोग स्वचालित जाँच के लिए किया जा रहा है। इसमें पर्याप्त पाठ है।' }] },
+        { type: 'heading', attrs: { level: 1 }, content: [{ type: 'text', text: 'मुख्य बिंदु' }] },
+        { type: 'paragraph', content: [{ type: 'text', text: 'खतरनाक लिंक', marks: [{ type: 'link', attrs: { href: 'javascript:alert(1)' } }] }] },
+        { type: 'paragraph', content: [{ type: 'text', text: 'सुरक्षित लिंक', marks: [{ type: 'bold' }, { type: 'link', attrs: { href: 'https://example.com/a' } }] }] },
+        { type: 'script', content: [{ type: 'text', text: 'alert(1)' }] },
+        { type: 'embed', attrs: { url: '<iframe src="https://www.youtube.com/embed/dQw4w9WgXcQ"></iframe>' } },
+        { type: 'embed', attrs: { url: 'https://evil.example.com/x' } },
+        { type: 'image', attrs: { src: 'javascript:alert(1)', alt: 'x' } },
+      ],
+    },
+  };
+  const created = await call('POST', '/api/articles', { body: createBody });
+  const art = created.json?.data;
+  if (art?._id) cleanup.push(art._id);
+  check('create draft', created.status === 201 && art?.status === 'draft', created.json);
+  const nodes = art?.content?.content || [];
+  const json = JSON.stringify(art?.content || {});
+  check('sanitizer: javascript: link stripped', !json.includes('javascript:'));
+  check('sanitizer: h1 downgraded to h2', nodes.some((n) => n.type === 'heading' && n.attrs.level === 2));
+  check('sanitizer: unknown node converted, no raw script node', !nodes.some((n) => n.type === 'script'));
+  check('sanitizer: YouTube embed parsed from iframe code', nodes.some((n) => n.type === 'embed' && n.attrs.provider === 'youtube' && n.attrs.embedId === 'dQw4w9WgXcQ'));
+  check('sanitizer: unsupported embed dropped', nodes.filter((n) => n.type === 'embed').length === 1);
+  check('tags resolved/created', art?.tags?.length === 2, art?.tags);
+  check('slug generated', typeof art?.slug === 'string' && art.slug.length > 5, art?.slug);
+  check('excerpt auto-generated', Boolean(art?.excerpt), art?.excerpt);
+
+  const hidden = await call('GET', `/api/articles/slug/${encodeURIComponent(art.slug)}`, { auth: false });
+  check('draft not publicly visible (404)', hidden.status === 404, hidden.status);
+
+  const published = await call('POST', `/api/articles/${art._id}/publish`, { body: {} });
+  check('publish', published.status === 200 && published.json?.data?.status === 'published', published.json);
+  check('publishedAt set', Boolean(published.json?.data?.publishedAt));
+
+  const pub = await call('GET', `/api/articles/slug/${encodeURIComponent(art.slug)}`, { auth: false });
+  check('published article publicly visible', pub.status === 200 && pub.json?.data?.article?._id === art._id, pub.status);
+  check('public payload hides internal fields', pub.json && !('contentText' in pub.json.data.article) && !('createdBy' in pub.json.data.article));
+  check('related articles array present', Array.isArray(pub.json?.data?.related));
+
+  const view = await call('POST', '/api/analytics/track', { auth: false, csrf: false, body: { path: `/hi/news/${art.slug}`, articleId: art._id, visitorId: 'e2e-visitor-0000000001' } });
+  check('view beacon accepted (204)', view.status === 204, view.status);
+
+  const byDistrict = await call('GET', '/api/articles?category=jile', { auth: false });
+  check('parent category "jile" includes district articles', byDistrict.json?.data?.some((a) => a._id === art._id), byDistrict.json?.meta);
+
+  const home = await call('GET', '/api/articles/home', { auth: false });
+  check('homepage includes article in latest', home.json?.data?.latest?.some((a) => a._id === art._id));
+  check('homepage district block populated', home.json?.data?.districts?.articles?.some((a) => a._id === art._id));
+
+  const search = await call('GET', `/api/articles?q=${encodeURIComponent(unique)}`, { auth: false });
+  check('search finds article by title token', search.json?.data?.some((a) => a._id === art._id), search.json?.meta);
+  const search2 = await call('GET', `/api/articles?q=${encodeURIComponent('बस सेवा')}`, { auth: false });
+  check('Hindi search works', search2.json?.data?.some((a) => a._id === art._id), search2.json?.meta);
+  const today = new Date(Date.now() + 5.5 * 3600_000).toISOString().slice(0, 10);
+  const byDate = await call('GET', `/api/articles?from=${today}&to=${today}`, { auth: false });
+  check('date filter (IST today) includes article', byDate.json?.data?.some((a) => a._id === art._id), byDate.json?.meta);
+  const badQuery = await call('GET', '/api/articles?from=not-a-date', { auth: false });
+  check('invalid query rejected (400)', badQuery.status === 400, badQuery.status);
+
+  const stale = await call('PUT', `/api/articles/${art._id}`, { body: { subtitle: 'x', expectedUpdatedAt: '2020-01-01T00:00:00.000Z' } });
+  check('stale edit rejected (409 EDIT_CONFLICT)', stale.status === 409 && stale.json?.error?.code === 'EDIT_CONFLICT', stale.json);
+
+  const edited = await call('PUT', `/api/articles/${art._id}`, { body: { subtitle: 'संपादित उप-शीर्षक', expectedUpdatedAt: published.json.data.updatedAt } });
+  check('edit published article', edited.status === 200 && edited.json?.data?.subtitle === 'संपादित उप-शीर्षक', edited.json);
+  check('contentUpdatedAt recorded on published edit', Boolean(edited.json?.data?.contentUpdatedAt));
+
+  const flags = await call('PATCH', `/api/articles/${art._id}/flags`, { body: { isBreaking: true, isFeatured: true } });
+  check('set breaking/featured flags', flags.status === 200 && flags.json?.data?.isBreaking === true, flags.json);
+  const home2 = await call('GET', '/api/articles/home', { auth: false });
+  check('breaking flag reflected on homepage', home2.json?.data?.breaking?.some((a) => a._id === art._id));
+
+  const unpub = await call('POST', `/api/articles/${art._id}/unpublish`, { body: {} });
+  check('unpublish keeps approval (admin_approved)', unpub.status === 200 && unpub.json?.data?.status === 'admin_approved', unpub.json);
+  const gone = await call('GET', `/api/articles/slug/${encodeURIComponent(art.slug)}`, { auth: false });
+  check('unpublished article hidden (404)', gone.status === 404);
+
+  console.log('\n[scheduling]');
+  const past = await call('POST', `/api/articles/${art._id}/schedule`, { body: { scheduledAt: '2020-01-01T10:00' } });
+  check('schedule in the past rejected (400)', past.status === 400, past.json);
+  const runAt = new Date(Date.now() + 70_000).toISOString();
+  const sched = await call('POST', `/api/articles/${art._id}/schedule`, { body: { scheduledAt: runAt } });
+  check('schedule +70s', sched.status === 200 && sched.json?.data?.status === 'scheduled', sched.json);
+  const resched = await call('POST', `/api/articles/${art._id}/schedule`, { body: { scheduledAt: new Date(Date.now() + 120_000).toISOString() } });
+  check('reschedule replaces job', resched.status === 200, resched.json);
+  const jobs = await call('GET', '/api/scheduler/jobs?status=pending');
+  const activeForArticle = jobs.json?.data?.filter((j) => j.article?._id === art._id) || [];
+  check('exactly one pending job per article', activeForArticle.length === 1, activeForArticle.length);
+  const unsched = await call('POST', `/api/articles/${art._id}/unschedule`, { body: {} });
+  check('cancel schedule → admin_approved', unsched.status === 200 && unsched.json?.data?.status === 'admin_approved', unsched.json);
+  const jobsAfter = await call('GET', '/api/scheduler/jobs?status=pending');
+  check('no pending job after cancel', !jobsAfter.json?.data?.some((j) => j.article?._id === art._id));
+
+  // IST-local input form: "YYYY-MM-DDTHH:mm" is interpreted as Asia/Kolkata
+  const istLocal = new Date(Date.now() + 5.5 * 3600_000 + 3600_000).toISOString().slice(0, 16);
+  const schedIst = await call('POST', `/api/articles/${art._id}/schedule`, { body: { scheduledAt: istLocal } });
+  const diffMin = schedIst.json?.data?.scheduledAt ? Math.round((new Date(schedIst.json.data.scheduledAt).getTime() - Date.now()) / 60000) : null;
+  check('IST local time parsed correctly (~60 min ahead)', diffMin !== null && diffMin >= 58 && diffMin <= 61, { diffMin });
+  await call('POST', `/api/articles/${art._id}/unschedule`, { body: {} });
+
+  console.log('\n[validation & integrations]');
+  const invalid = await call('POST', '/api/articles', { body: { title: 'abc', category: 'nope' } });
+  check('invalid article rejected (400) with details', invalid.status === 400 && Array.isArray(invalid.json?.error?.details), invalid.json);
+  const notReady = await call('POST', '/api/articles', { body: { title: '[QA TEST] खाली लेख जिसका कोई पाठ नहीं है', category: mp._id } });
+  if (notReady.json?.data?._id) cleanup.push(notReady.json.data._id);
+  const cantPublish = await call('POST', `/api/articles/${notReady.json?.data?._id}/publish`, { body: {} });
+  check('empty article cannot be published (400)', cantPublish.status === 400, cantPublish.json);
+
+  const ai = await call('GET', '/api/ai/status');
+  check('AI status endpoint', ai.status === 200 && typeof ai.json?.data?.configured === 'boolean', ai.json);
+  if (!ai.json?.data?.configured) {
+    const gen = await call('POST', '/api/ai/generate', { body: { topic: 'परीक्षण विषय', category: mp._id } });
+    check('AI generate without key → 503 AI_NOT_CONFIGURED', gen.status === 503 && gen.json?.error?.code === 'AI_NOT_CONFIGURED', gen.json);
+  } else {
+    // Runs when AI is configured. Point OPENROUTER_BASE_URL at a local stub for deterministic output.
+    const gen = await call('POST', '/api/ai/generate', {
+      body: { topic: 'परीक्षण: जल आपूर्ति का नया समय', category: mp._id, sourceText: 'परीक्षण स्रोत सामग्री।', length: 'short' },
+    });
+    const draft = gen.json?.data;
+    if (draft?._id) cleanup.push(draft._id);
+    check('AI generate → draft (never published)', gen.status === 201 && draft?.status === 'draft' && draft?.aiGenerated === true, gen.json);
+    check('AI draft keeps verification notes', Array.isArray(draft?.ai?.verificationNotes) && draft.ai.verificationNotes.length > 0, draft?.ai);
+
+    const regen = await call('POST', '/api/ai/regenerate', { body: { field: 'title', articleId: draft?._id, context: { title: draft?.title } } });
+    const after = await call('GET', `/api/articles/admin/${draft?._id}`);
+    check('AI regenerate returns a value without saving it', regen.status === 200 && typeof regen.json?.data?.value === 'string' && after.json?.data?.title === draft?.title, regen.json);
+
+    const blocked = await call('POST', `/api/articles/${draft?._id}/publish`, { body: { approveAiContent: true } });
+    check('publish blocked while [पुष्टि करें…] markers remain (400)', blocked.status === 400, blocked.json);
+
+    const cleaned = JSON.parse(JSON.stringify(after.json?.data?.content).replace(/\s*\[पुष्टि करें:[^\]]*\]/g, ' जल्द ही'));
+    const upd = await call('PUT', `/api/articles/${draft?._id}`, { body: { content: cleaned } });
+    check('editor removes markers', upd.status === 200, upd.json);
+
+    const noApproval = await call('POST', `/api/articles/${draft?._id}/publish`, { body: {} });
+    check('AI draft publish without approval → 409 AI_APPROVAL_REQUIRED', noApproval.status === 409 && noApproval.json?.error?.code === 'AI_APPROVAL_REQUIRED', noApproval.json);
+    const noApprovalSchedule = await call('POST', `/api/articles/${draft?._id}/schedule`, { body: { scheduledAt: new Date(Date.now() + 3600_000).toISOString() } });
+    check('AI draft schedule without approval → 409', noApprovalSchedule.status === 409, noApprovalSchedule.json);
+
+    const approved = await call('POST', `/api/articles/${draft?._id}/publish`, { body: { approveAiContent: true } });
+    check('AI draft publishes after explicit approval', approved.status === 200 && approved.json?.data?.status === 'published' && Boolean(approved.json?.data?.ai?.approvedAt), approved.json);
+  }
+
+  const embed = await call('POST', '/api/media/embed/parse', { body: { input: 'https://x.com/someuser/status/1234567890123456789?s=20' } });
+  check('embed parser normalises X URL', embed.json?.data?.provider === 'twitter' && embed.json?.data?.embedId === '1234567890123456789', embed.json);
+  const insta = await call('POST', '/api/media/embed/parse', { body: { input: '<blockquote class="instagram-media" data-instgrm-permalink="https://www.instagram.com/reel/AbC123xyz/?utm_source=ig_embed"></blockquote>' } });
+  check('embed parser reads Instagram embed code', insta.json?.data?.provider === 'instagram' && insta.json?.data?.url === 'https://www.instagram.com/reel/AbC123xyz/', insta.json);
+
+  const fd = new FormData();
+  fd.append('file', new Blob([Buffer.from('not an image at all, definitely not')], { type: 'image/png' }), 'fake.png');
+  const fakeUpload = await call('POST', '/api/media', { raw: fd });
+  check('fake image rejected by signature check (400)', fakeUpload.status === 400, fakeUpload.json);
+
+  const sitemap = await call('GET', '/api/seo/sitemap', { auth: false });
+  check('sitemap data', sitemap.status === 200 && Array.isArray(sitemap.json?.data?.categories), sitemap.status);
+  const news = await call('GET', '/api/seo/news-sitemap', { auth: false });
+  check('news sitemap data', news.status === 200 && Array.isArray(news.json?.data), news.status);
+  const settings = await call('GET', '/api/settings/public', { auth: false });
+  check('public settings', settings.status === 200 && Boolean(settings.json?.data?.siteName), settings.json);
+
+  console.log('\n[cleanup & logout]');
+  for (const id of cleanup) {
+    const del = await call('DELETE', `/api/articles/${id}`);
+    check(`delete test article ${id}`, del.status === 200, del.json);
+  }
+  await call('POST', '/api/auth/logout', { body: {} });
+  const after = await call('GET', '/api/auth/me');
+  check('logged out', after.status === 401, after.status);
+
+  console.log(`\n${passed} passed, ${failed} failed`);
+  process.exit(failed ? 1 : 0);
+}
+
+main().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});

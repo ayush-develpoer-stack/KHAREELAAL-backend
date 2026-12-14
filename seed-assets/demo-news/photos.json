@@ -1,0 +1,205 @@
+{
+  "_note": "Illustrative photographs for the fictional demo stories (npm run seed:demo / seed:demo-photos). Source: Unsplash (https://unsplash.com/license) — free to use, no permission or attribution required; credited anyway. Captions mark every photo as symbolic (प्रतीकात्मक), because the stories are fictional and the photos do not show the events described. 'unsplash' is the images.unsplash.com photo id; files are 1600×900 crops.",
+  "photos": {
+    "surampur-lakeside-library-opens": {
+      "unsplash": "1481627834876-b7833e8f5570",
+      "hi": "पुस्तकालय में किताबों की अलमारियाँ",
+      "en": "Rows of bookshelves in a library"
+    },
+    "draft-mohalla-library-volunteers-needed": {
+      "unsplash": "1427504494785-3a9ca7044f45",
+      "hi": "पुस्तकालय की अलमारियों के बीच एक पाठक",
+      "en": "A reader between library shelves"
+    },
+    "neelgarh-school-science-fair": {
+      "unsplash": "1532094349884-543bc11b234d",
+      "hi": "विज्ञान प्रयोगशाला के काँच के उपकरण",
+      "en": "Glassware in a science laboratory"
+    },
+    "submitted-neelgarh-science-fair-winners": {
+      "unsplash": "1507413245164-6160d8298b31",
+      "hi": "विज्ञान प्रदर्शन में प्लाज़्मा बॉल",
+      "en": "A plasma ball used in science demonstrations"
+    },
+    "chandankhedi-farmers-market": {
+      "unsplash": "1488459716781-31db52582fe9",
+      "hi": "बाज़ार में ताज़ी सब्ज़ियाँ और फल",
+      "en": "Fresh vegetables and fruit at a market"
+    },
+    "kamaltal-road-repair-completed": {
+      "unsplash": "1515162816999-a0c47dc192f7",
+      "hi": "टूटी सड़क का गड्ढा",
+      "en": "A pothole in a damaged road"
+    },
+    "sargampur-tech-workshop-seniors": {
+      "unsplash": "1517245386807-bb43f82c33c4",
+      "hi": "लैपटॉप पर सीखते प्रतिभागी",
+      "en": "Participants learning on a laptop"
+    },
+    "draft-sargampur-tech-workshop-second-batch": {
+      "unsplash": "1616400619175-5beda3a17896",
+      "hi": "मेज़ पर रखा लैपटॉप",
+      "en": "A laptop on a desk"
+    },
+    "indore-amaltas-nagar-cleanliness-volunteers": {
+      "unsplash": "1618477461853-cf6ed80faba5",
+      "hi": "सफ़ाई अभियान में कचरा उठाते स्वयंसेवक",
+      "en": "Volunteers picking up litter during a clean-up"
+    },
+    "pipalghat-cricket-tournament-final": {
+      "unsplash": "1624526267942-ab0ff8a3e972",
+      "hi": "क्रिकेट मैदान पर शॉट खेलता बल्लेबाज़",
+      "en": "A batter playing a shot on a cricket ground"
+    },
+    "review-pipalghat-cup-next-season": {
+      "unsplash": "1531415074968-036ba1b575da",
+      "hi": "घास पर रखी क्रिकेट गेंद",
+      "en": "A cricket ball on the grass"
+    },
+    "bharat-pustak-setu-rural-libraries": {
+      "unsplash": "1507842217343-583bb7270b66",
+      "hi": "पुस्तकालय की भरी हुई अलमारियाँ",
+      "en": "Full library shelves"
+    },
+    "scheduled-pustak-setu-second-phase": {
+      "unsplash": "1524995997946-a1c2e315a42f",
+      "hi": "गोलाकार पुस्तकालय की अलमारियाँ",
+      "en": "Curved shelves in a library"
+    },
+    "gulmohar-nagar-free-health-camp": {
+      "unsplash": "1631217868264-e5b90bb7e133",
+      "hi": "मरीज़ से बात करती डॉक्टर",
+      "en": "A doctor talking with a patient"
+    },
+    "vishesh-postman-retires-after-38-years": {
+      "unsplash": "1526554850534-7c78330d5f90",
+      "hi": "चिट्ठियों के लिफ़ाफ़े",
+      "en": "Letter envelopes"
+    },
+    "jabalpur-cycling-club-heritage-ride": {
+      "unsplash": "1517649763962-0c623066013b",
+      "hi": "सड़क पर समूह में साइकिल चलाते सवार",
+      "en": "Cyclists riding together on a road"
+    },
+    "arth-women-cooperative-pickle-brand": {
+      "unsplash": "1596040033229-a9821ebd058d",
+      "hi": "भारतीय मसाले",
+      "en": "Indian spices"
+    },
+    "submitted-dhanipura-cooperative-new-members": {
+      "unsplash": "1567337710282-00832b415979",
+      "hi": "भारतीय थाली",
+      "en": "An Indian thali"
+    },
+    "gwalior-music-school-annual-concert": {
+      "unsplash": "1465847899084-d164df4dedc6",
+      "hi": "मंच पर वायलिन बजाते कलाकार",
+      "en": "Violinists performing"
+    },
+    "mp-mayurkheda-rain-forecast": {
+      "unsplash": "1428592953211-077101b2021b",
+      "hi": "पानी पर गिरती बारिश की बूँदें",
+      "en": "Raindrops falling on water"
+    },
+    "rozgar-skill-training-job-fair": {
+      "unsplash": "1565688534245-05d6b5be184a",
+      "hi": "साक्षात्कार के दौरान दस्तावेज़",
+      "en": "Documents during a job interview"
+    },
+    "ujjain-school-astronomy-night": {
+      "unsplash": "1419242902214-272b3f66ee7a",
+      "hi": "तारों भरा रात का आसमान",
+      "en": "A starry night sky"
+    },
+    "paryavaran-kusumtal-pond-restored": {
+      "unsplash": "1439066615861-d1af74d74000",
+      "hi": "साफ़ पानी वाली झील और लकड़ी का घाट",
+      "en": "A clear lake with a wooden jetty"
+    },
+    "sagar-college-book-fair": {
+      "unsplash": "1495446815901-a7297e633e8d",
+      "hi": "कतार में रखी किताबें",
+      "en": "Books in a row"
+    },
+    "rajniti-youth-mock-parliament": {
+      "unsplash": "1587825140708-dfaf72ae4b04",
+      "hi": "सभागार में बैठे श्रोता",
+      "en": "An audience in an auditorium"
+    },
+    "rewa-organic-seed-bank": {
+      "unsplash": "1466692476868-aef1dfb1e735",
+      "hi": "अंकुरित होते पौधे",
+      "en": "Sprouting seedlings"
+    },
+    "duniya-student-wins-online-astronomy-quiz": {
+      "unsplash": "1462331940025-496dfbfc7564",
+      "hi": "अंतरिक्ष में नीहारिका",
+      "en": "A nebula in space"
+    },
+    "satna-village-road-and-bus-stop": {
+      "unsplash": "1544620347-c4fd4a3d5957",
+      "hi": "शाम के समय खड़ी बस",
+      "en": "A bus parked at dusk"
+    },
+    "takneek-school-robotics-club": {
+      "unsplash": "1581092160562-40aa08e78837",
+      "hi": "औज़ारों के साथ डिज़ाइन बनाता विद्यार्थी",
+      "en": "A student sketching a design with tools"
+    },
+    "chhindwara-maize-farmers-training": {
+      "unsplash": "1574943320219-553eb213f72d",
+      "hi": "खेत में काम करते किसान",
+      "en": "Farmers at work in a field"
+    },
+    "samaj-vasant-mela-preparations": {
+      "unsplash": "1601050690597-df0568f70950",
+      "hi": "मेले का व्यंजन — समोसे",
+      "en": "Fair-ground food — samosas"
+    },
+    "scheduled-motinagar-vasant-mela-opens": {
+      "unsplash": "1516450360452-9312f5e86fc7",
+      "hi": "मंच प्रस्तुति देखते दर्शक",
+      "en": "An audience watching a stage performance"
+    },
+    "mp-amartal-folk-art-festival": {
+      "unsplash": "1533174072545-7a4b6ad7a6c3",
+      "hi": "सांस्कृतिक कार्यक्रम में दर्शक",
+      "en": "Spectators at a cultural programme"
+    },
+    "dewas-women-computer-workshop": {
+      "unsplash": "1573164713988-8665fc963095",
+      "hi": "लैपटॉप के साथ काम करती महिलाएँ",
+      "en": "Women working with laptops"
+    },
+    "narmadapuram-riverbank-cleanliness-drive": {
+      "unsplash": "1559027615-cd4628902d4a",
+      "hi": "कार्यक्रम में स्वयंसेवक",
+      "en": "A volunteer at an event"
+    },
+    "bharat-children-painting-festival": {
+      "unsplash": "1513364776144-60967b0f800f",
+      "hi": "रंग और ब्रश",
+      "en": "Paints and a brush"
+    },
+    "arth-weekly-haat-digital-payments": {
+      "unsplash": "1556742049-0cfed4f6a45d",
+      "hi": "दुकान पर डिजिटल भुगतान",
+      "en": "A digital payment at a shop counter"
+    },
+    "krishi-drip-irrigation-demo-farm": {
+      "unsplash": "1605000797499-95a51c5269ae",
+      "hi": "हरे खेत में काम करते किसान",
+      "en": "Farmers working in a green field"
+    },
+    "shiksha-reading-marathon-government-schools": {
+      "unsplash": "1542810634-71277d95dcbb",
+      "hi": "कक्षा में बैठे बच्चे",
+      "en": "Children seated in a classroom"
+    },
+    "draft-kamaltal-plantation-drive": {
+      "unsplash": "1530836369250-ef72a3f5cda8",
+      "hi": "पौधे रोपता हाथ",
+      "en": "A hand planting seedlings"
+    }
+  }
+}

@@ -1,0 +1,61 @@
+{
+  "name": "khareelaal-backend",
+  "version": "1.0.0",
+  "private": true,
+  "description": "REST API for the Hindi news portal",
+  "main": "dist/server.js",
+  "scripts": {
+    "dev": "tsx watch src/server.ts",
+    "dev:memory": "tsx src/scripts/dev-memory-db.ts",
+    "build": "tsc -p tsconfig.json",
+    "start": "node dist/server.js",
+    "seed": "tsx src/scripts/seed.ts",
+    "seed:prod": "node dist/scripts/seed.js",
+    "admin:create": "tsx src/scripts/create-admin.ts",
+    "admin:create:prod": "node dist/scripts/create-admin.js",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test:e2e": "node tests/e2e.mjs",
+    "test:isolated": "node tests/run-isolated.mjs",
+    "test:workflow": "node tests/workflow.e2e.mjs",
+    "test:local": "node tests/local-smoke.mjs",
+    "test:local:env": "tsx src/scripts/smoke-local.ts",
+    "diagnose:login": "tsx src/scripts/diagnose-login.ts",
+    "seed:dev": "tsx src/scripts/seed-dev.ts",
+    "seed:clear": "tsx src/scripts/seed-dev.ts --clear",
+    "seed:demo": "tsx src/scripts/seed-demo.ts",
+    "seed:demo:clear": "tsx src/scripts/seed-demo.ts --clear",
+    "seed:demo-photos": "tsx src/scripts/seed-demo-photos.ts",
+    "seed:site-content": "tsx src/scripts/seed-site-content.ts",
+    "seed:demo-english": "tsx src/scripts/seed-demo.ts --english",
+    "seed:demo-ads": "tsx src/scripts/seed-demo-ads.ts",
+    "seed:demo-ads:clear": "tsx src/scripts/seed-demo-ads.ts --clear"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "bcryptjs": "^3.0.3",
+    "cloudinary": "^2.11.0",
+    "cookie-parser": "^1.4.7",
+    "cors": "^2.8.6",
+    "dotenv": "^18.0.10",
+    "express": "^5.3.0",
+    "express-rate-limit": "^8.7.6",
+    "helmet": "^9.0.0",
+    "jsonwebtoken": "^9.0.3",
+    "mongoose": "^9.13.4",
+    "multer": "^2.5.0",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/cookie-parser": "^1.4.10",
+    "@types/cors": "^2.8.19",
+    "@types/express": "^5.0.6",
+    "@types/jsonwebtoken": "^9.0.10",
+    "@types/multer": "^2.3.0",
+    "@types/node": "^26.6.12",
+    "mongodb-memory-server": "^12.0.0",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2"
+  }
+}
