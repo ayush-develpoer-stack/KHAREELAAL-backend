@@ -45,7 +45,17 @@ const advertisementSchema = new Schema(
     demoKey: { type: String, trim: true, maxlength: 80 },
     /** Content for the built-in demo landing page (/[lang]/demo-ad/[demoKey]); demo campaigns only. */
     demoLanding: {
-      type: new Schema({ image: { type: imageSubSchema, default: undefined }, text: { type: String, trim: true, maxlength: 1000, default: '' } }, { _id: false }),
+      type: new Schema(
+        {
+          image: { type: imageSubSchema, default: undefined },
+          text: { type: String, trim: true, maxlength: 1000, default: '' },
+          /** English copy for /en/demo-ad/<key>; the Hindi fields above are the fallback. */
+          titleEn: { type: String, trim: true, maxlength: 150, default: '' },
+          bodyEn: { type: String, trim: true, maxlength: 300, default: '' },
+          textEn: { type: String, trim: true, maxlength: 1000, default: '' },
+        },
+        { _id: false },
+      ),
       default: undefined,
     },
   },

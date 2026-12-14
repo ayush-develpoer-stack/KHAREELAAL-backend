@@ -215,7 +215,7 @@ export const PUBLISHED_STORIES: DemoStory[] = [
   },
   {
     key: 'pipalghat-cricket-tournament-final',
-    category: 'ratlam',
+    category: 'khel',
     title: 'पीपलघाट प्रीमियर कप: रोमांचक फ़ाइनल में मोरपंखी इलेवन ने शीतलघाट क्लब को दो विकेट से हराया',
     subtitle: 'आख़िरी ओवर में बना जीत का रन, 16 टीमों के टूर्नामेंट का समापन',
     excerpt: 'पीपलघाट मैदान पर खेले गए स्थानीय क्रिकेट टूर्नामेंट के फ़ाइनल में मोरपंखी इलेवन ने आख़िरी ओवर में जीत दर्ज की।',
@@ -313,7 +313,7 @@ export const PUBLISHED_STORIES: DemoStory[] = [
   },
   {
     key: 'jabalpur-cycling-club-heritage-ride',
-    category: 'jabalpur',
+    category: 'khel',
     title: 'तारामणि कॉलोनी साइकिल क्लब की ‘हरियाली सवारी’ में 150 साइकिल सवार, 25 किलोमीटर का सफ़र',
     subtitle: 'बच्चों से लेकर 65 वर्ष के सवार तक शामिल, रास्ते में लगाए 100 पौधे',
     excerpt: 'तारामणि कॉलोनी साइकिल क्लब ने रविवार को ‘हरियाली सवारी’ का आयोजन किया, जिसमें प्रतिभागियों ने रास्ते में सौ पौधे भी लगाए।',
@@ -349,7 +349,7 @@ export const PUBLISHED_STORIES: DemoStory[] = [
   },
   {
     key: 'gwalior-music-school-annual-concert',
-    category: 'gwalior',
+    category: 'manoranjan',
     title: 'सप्तपर्णी संगीत विद्यालय के वार्षिक समारोह में नन्हे कलाकारों ने बाँधा समाँ',
     subtitle: 'तबला, सितार और लोकगीतों की प्रस्तुति; 80 विद्यार्थियों ने मंच साझा किया',
     excerpt: 'सप्तपर्णी नगर के संगीत विद्यालय के वार्षिक समारोह में 80 विद्यार्थियों ने शास्त्रीय और लोक संगीत की प्रस्तुतियाँ दीं।',
@@ -668,7 +668,7 @@ export const PUBLISHED_STORIES: DemoStory[] = [
   },
   {
     key: 'mp-amartal-folk-art-festival',
-    category: 'madhya-pradesh',
+    category: 'manoranjan',
     title: 'अमरताल में तीन दिवसीय लोक-कला महोत्सव, प्रदेश के 25 कलाकार दलों ने दी प्रस्तुतियाँ',
     subtitle: 'लोकनृत्य, कठपुतली और पारंपरिक वाद्य; कारीगरों के लिए हस्तशिल्प हाट भी लगा',
     excerpt: 'अमरताल में आयोजित तीन दिवसीय लोक-कला महोत्सव में प्रदेश के विभिन्न अंचलों के 25 कलाकार दलों ने भाग लिया।',
@@ -817,7 +817,7 @@ export const PENDING_STORIES: (DemoStory & { state: PendingState })[] = [
   {
     state: 'under_review',
     key: 'review-pipalghat-cup-next-season',
-    category: 'ratlam',
+    category: 'khel',
     title: 'पीपलघाट प्रीमियर कप के अगले सत्र में महिला टीमों का अलग वर्ग',
     subtitle: 'आयोजन समिति ने आठ महिला टीमों के लिए पंजीयन की घोषणा की',
     excerpt: 'पीपलघाट प्रीमियर कप के अगले सत्र में पहली बार महिला टीमों का अलग वर्ग होगा।',

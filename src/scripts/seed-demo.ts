@@ -18,6 +18,13 @@
  *  - all stories are fictional (invented places and people) and end with a disclaimer paragraph;
  *  - images are original SVGs generated here (no downloads).
  *
+ * Live-demo mode (a dedicated demo database that a deployed site reads):
+ *   npm run seed:demo -- --allow-remote --live --expect-db khareelaal
+ *  - --live: no generated views / analytics events / view counters (no fabricated traffic) and no
+ *    category SVGs (they would live only on this machine's disk); article photos go through the
+ *    normal image pipeline (Cloudinary) exactly as in development;
+ *  - --expect-db NAME: aborts after connecting unless the connected database is exactly NAME.
+ *
  * The demo user ("Demo Seeder (automated approval)") is inactive and has a random password that is never
  * stored or printed, so it can never log in.
  */
@@ -97,6 +104,20 @@ const IMAGE_NAME = /^[a-z0-9][a-z0-9_-]{0,80}\.svg$/;
 
 const argv = process.argv.slice(2);
 const has = (flag: string) => argv.includes(flag);
+const argValue = (flag: string) => {
+  const i = argv.indexOf(flag);
+  return i >= 0 ? argv[i + 1] : undefined;
+};
+const LIVE = has('--live');
+
+/** With --expect-db NAME, stop unless the connection really points at database NAME. */
+export async function assertExpectedDatabase() {
+  const expected = argValue('--expect-db');
+  if (!expected) return;
+  const { default: mongoose } = await import('mongoose');
+  const actual = mongoose.connection.name;
+  if (actual !== expected) throw new Error(`Connected to database "${actual}", expected "${expected}". Nothing was written.`);
+}
 
 function assertSafeTarget() {
   if (env.isProduction) throw new Error('Refusing to run: NODE_ENV=production. Demo data is for development only.');
@@ -325,7 +346,8 @@ const enInput = (story: DemoStory) => {
 async function seedDemoEnglish() {
   const where = assertSafeTarget();
   await connectDatabase();
-  console.log(`Target database: ${where}`);
+  await assertExpectedDatabase();
+  console.log(`Target database: ${where}${LIVE ? ' (live demo: no generated traffic)' : ''}`);
   const user = await UserModel.findOne({ email: DEMO_USER_EMAIL, isDemoData: true }).select('_id name').lean();
   if (!user) throw new Error('Demo seeder user not found. Run "npm run seed:demo" first.');
   const role = await resolveRole('admin');
@@ -414,7 +436,8 @@ function storyInput(story: DemoStory, ids: { category: string; author: string; t
 async function seedDemo() {
   const where = assertSafeTarget();
   await connectDatabase();
-  console.log(`Target database: ${where}`);
+  await assertExpectedDatabase();
+  console.log(`Target database: ${where}${LIVE ? ' (live demo: no generated traffic)' : ''}`);
 
   const existing = await countDemoData();
   const existingTotal = Object.values(existing).reduce((a, b) => a + b, 0);
@@ -481,7 +504,7 @@ async function seedDemo() {
 
   // Category image variants (4:3 and 1:1) for every active category, registered in the Media Library.
   let mediaCount = 0;
-  for (const c of categories) {
+  for (const c of LIVE ? [] : categories) {
     const hue = hueFor(c.slug);
     for (const [suffix, size] of [['4x3', { width: 1200, height: 900 }], ['1x1', { width: 800, height: 800 }]] as const) {
       await saveImage(`category-${c.slug}-${suffix}.svg`, size, { hue, title: c.name, variant: mediaCount + 1 }, {
@@ -564,61 +587,63 @@ async function seedDemo() {
   const notes = await NotificationModel.updateMany({ article: { $in: demoArticleIds }, isTestData: { $ne: true } }, { $set: D });
   await ArticleHistoryModel.updateMany({ article: { $in: demoArticleIds }, isTestData: { $ne: true } }, { $set: D });
 
-  /* ---- views (most read, analytics) ---- */
-  const devices = ['mobile', 'mobile', 'mobile', 'mobile', 'desktop', 'desktop', 'tablet'] as const;
-  const refs = ['', '', '', 'google.com', 'google.com', 'facebook.com', 'x.com', 'news.example'];
-  const order = published.map((p) => ({ p, r: rand() })).sort((a, b) => a.r - b.r).map((x) => x.p);
+  /* ---- views (most read, analytics) — development only; never in --live mode ---- */
   const viewRows: Record<string, unknown>[] = [];
   const eventRows: Record<string, unknown>[] = [];
-  order.forEach((a, rank) => {
-    const total = Math.round(420 / (rank + 1.3)) + 8 + Math.round(rand() * 10);
-    const visitors = Array.from({ length: Math.max(3, Math.ceil(total * 0.75)) }, (_, k) => sha256(`demo-visitor-${a.slug}-${k}`).slice(0, 32));
-    const span = Math.max(HOUR, now - a.publishedAt.getTime() - 60_000);
-    for (let v = 0; v < total; v++) {
-      // More views shortly after publication.
-      const at = new Date(a.publishedAt.getTime() + Math.floor(Math.pow(rand(), 1.8) * span));
-      const lang = a.hasEn && rand() < 0.25 ? 'en' : 'hi';
-      const row = { ...D, article: a._id, visitorHash: visitors[Math.floor(rand() * visitors.length)], day: istDay(at), at, referrerHost: refs[Math.floor(rand() * refs.length)], device: devices[Math.floor(rand() * devices.length)], lang };
-      viewRows.push(row);
-      eventRows.push({ ...D, type: 'pageview', path: `/${lang}/news/${a.slug}`, visitorHash: row.visitorHash, day: row.day, at, referrerHost: row.referrerHost, device: row.device, lang });
+  if (!LIVE) {
+    const devices = ['mobile', 'mobile', 'mobile', 'mobile', 'desktop', 'desktop', 'tablet'] as const;
+    const refs = ['', '', '', 'google.com', 'google.com', 'facebook.com', 'x.com', 'news.example'];
+    const order = published.map((p) => ({ p, r: rand() })).sort((a, b) => a.r - b.r).map((x) => x.p);
+    order.forEach((a, rank) => {
+      const total = Math.round(420 / (rank + 1.3)) + 8 + Math.round(rand() * 10);
+      const visitors = Array.from({ length: Math.max(3, Math.ceil(total * 0.75)) }, (_, k) => sha256(`demo-visitor-${a.slug}-${k}`).slice(0, 32));
+      const span = Math.max(HOUR, now - a.publishedAt.getTime() - 60_000);
+      for (let v = 0; v < total; v++) {
+        // More views shortly after publication.
+        const at = new Date(a.publishedAt.getTime() + Math.floor(Math.pow(rand(), 1.8) * span));
+        const lang = a.hasEn && rand() < 0.25 ? 'en' : 'hi';
+        const row = { ...D, article: a._id, visitorHash: visitors[Math.floor(rand() * visitors.length)], day: istDay(at), at, referrerHost: refs[Math.floor(rand() * refs.length)], device: devices[Math.floor(rand() * devices.length)], lang };
+        viewRows.push(row);
+        eventRows.push({ ...D, type: 'pageview', path: `/${lang}/news/${a.slug}`, visitorHash: row.visitorHash, day: row.day, at, referrerHost: row.referrerHost, device: row.device, lang });
+      }
+    });
+    // Site-wide page views (home, latest, categories) over the last 10 days.
+    const sitePaths = ['/hi', '/hi', '/hi', '/hi/latest', '/hi/districts', '/en', ...categories.filter((c) => !c.isDistrict).map((c) => `/hi/category/${c.slug}`)];
+    for (let d = 9; d >= 0; d--) {
+      const n = 45 + Math.round(rand() * 35);
+      for (let v = 0; v < n; v++) {
+        const at = new Date(now - d * DAY - Math.floor(rand() * (d === 0 ? Math.min(DAY, 6 * HOUR) : DAY)));
+        const p = sitePaths[Math.floor(rand() * sitePaths.length)];
+        eventRows.push({ ...D, type: 'pageview', path: p, visitorHash: sha256(`demo-site-${d}-${v % 30}`).slice(0, 32), day: istDay(at), at, referrerHost: refs[Math.floor(rand() * refs.length)], device: devices[Math.floor(rand() * devices.length)], lang: p.startsWith('/en') ? 'en' : 'hi' });
+      }
     }
-  });
-  // Site-wide page views (home, latest, categories) over the last 10 days.
-  const sitePaths = ['/hi', '/hi', '/hi', '/hi/latest', '/hi/districts', '/en', ...categories.filter((c) => !c.isDistrict).map((c) => `/hi/category/${c.slug}`)];
-  for (let d = 9; d >= 0; d--) {
-    const n = 45 + Math.round(rand() * 35);
-    for (let v = 0; v < n; v++) {
-      const at = new Date(now - d * DAY - Math.floor(rand() * (d === 0 ? Math.min(DAY, 6 * HOUR) : DAY)));
-      const p = sitePaths[Math.floor(rand() * sitePaths.length)];
-      eventRows.push({ ...D, type: 'pageview', path: p, visitorHash: sha256(`demo-site-${d}-${v % 30}`).slice(0, 32), day: istDay(at), at, referrerHost: refs[Math.floor(rand() * refs.length)], device: devices[Math.floor(rand() * devices.length)], lang: p.startsWith('/en') ? 'en' : 'hi' });
+    // unique = first view of an article by a visitor; newVisitor = first time the visitor is seen at all (chronologically).
+    viewRows.sort((a, b) => (a.at as Date).getTime() - (b.at as Date).getTime());
+    eventRows.sort((a, b) => (a.at as Date).getTime() - (b.at as Date).getTime());
+    const seenEvent = new Set<string>();
+    for (const e of eventRows) {
+      e.newVisitor = !seenEvent.has(e.visitorHash as string);
+      seenEvent.add(e.visitorHash as string);
     }
-  }
-  // unique = first view of an article by a visitor; newVisitor = first time the visitor is seen at all (chronologically).
-  viewRows.sort((a, b) => (a.at as Date).getTime() - (b.at as Date).getTime());
-  eventRows.sort((a, b) => (a.at as Date).getTime() - (b.at as Date).getTime());
-  const seenEvent = new Set<string>();
-  for (const e of eventRows) {
-    e.newVisitor = !seenEvent.has(e.visitorHash as string);
-    seenEvent.add(e.visitorHash as string);
-  }
-  const seenView = new Set<string>();
-  const firstSeen = new Map<string, number>();
-  for (const e of eventRows) if (!firstSeen.has(e.visitorHash as string)) firstSeen.set(e.visitorHash as string, (e.at as Date).getTime());
-  for (const v of viewRows) {
-    const key = `${v.visitorHash}|${v.article}`;
-    v.unique = !seenView.has(key);
-    seenView.add(key);
-    v.newVisitor = firstSeen.get(v.visitorHash as string) === (v.at as Date).getTime();
-  }
-  await ArticleViewModel.insertMany(viewRows);
-  await AnalyticsEventModel.insertMany(eventRows);
-  // Counters on the article, as analytics.service maintains them (views, uniqueViews, lastViewedAt; no updatedAt change).
-  const agg = await ArticleViewModel.aggregate<{ _id: Types.ObjectId; n: number; u: number; last: Date }>([
-    { $match: { article: { $in: published.map((p) => p._id) }, isDemoData: true } },
-    { $group: { _id: '$article', n: { $sum: 1 }, u: { $sum: { $cond: ['$unique', 1, 0] } }, last: { $max: '$at' } } },
-  ]);
-  for (const a of agg) {
-    await ArticleModel.collection.updateOne({ _id: a._id, isDemoData: true }, { $set: { views: a.n, uniqueViews: a.u, lastViewedAt: a.last } });
+    const seenView = new Set<string>();
+    const firstSeen = new Map<string, number>();
+    for (const e of eventRows) if (!firstSeen.has(e.visitorHash as string)) firstSeen.set(e.visitorHash as string, (e.at as Date).getTime());
+    for (const v of viewRows) {
+      const key = `${v.visitorHash}|${v.article}`;
+      v.unique = !seenView.has(key);
+      seenView.add(key);
+      v.newVisitor = firstSeen.get(v.visitorHash as string) === (v.at as Date).getTime();
+    }
+    await ArticleViewModel.insertMany(viewRows);
+    await AnalyticsEventModel.insertMany(eventRows);
+    // Counters on the article, as analytics.service maintains them (views, uniqueViews, lastViewedAt; no updatedAt change).
+    const agg = await ArticleViewModel.aggregate<{ _id: Types.ObjectId; n: number; u: number; last: Date }>([
+      { $match: { article: { $in: published.map((p) => p._id) }, isDemoData: true } },
+      { $group: { _id: '$article', n: { $sum: 1 }, u: { $sum: { $cond: ['$unique', 1, 0] } }, last: { $max: '$at' } } },
+    ]);
+    for (const a of agg) {
+      await ArticleModel.collection.updateOne({ _id: a._id, isDemoData: true }, { $set: { views: a.n, uniqueViews: a.u, lastViewedAt: a.last } });
+    }
   }
 
   /* ---- real photographs instead of the generated SVGs (seed-assets/demo-news) ---- */
@@ -649,6 +674,7 @@ async function ask(q: string) {
 async function seedDemoClear() {
   const where = assertSafeTarget();
   await connectDatabase();
+  await assertExpectedDatabase();
   const counts = await countDemoData();
   const lines = Object.entries(counts).map(([k, n]) => `${k}: ${n}`);
   if (!Object.values(counts).some(Boolean)) {

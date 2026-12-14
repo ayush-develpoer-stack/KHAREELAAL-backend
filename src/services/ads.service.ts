@@ -663,6 +663,9 @@ export async function demoLanding(key: string) {
     body: ad.body || '',
     ctaLabel: ad.ctaLabel || '',
     text: ad.demoLanding?.text || '',
+    titleEn: ad.demoLanding?.titleEn || '',
+    bodyEn: ad.demoLanding?.bodyEn || '',
+    textEn: ad.demoLanding?.textEn || '',
     image: img?.url ? { url: img.url, width: img.width, height: img.height, alt: img.alt || ad.advertiser } : null,
   };
 }
