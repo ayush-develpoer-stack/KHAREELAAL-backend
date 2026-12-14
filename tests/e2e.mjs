@@ -274,6 +274,67 @@ async function main() {
   const settings = await call('GET', '/api/settings/public', { auth: false });
   check('public settings', settings.status === 200 && Boolean(settings.json?.data?.siteName), settings.json);
 
+  console.log('\n[temporary password must be changed at first sign-in]');
+  if (process.env.E2E_MONGO_URI) {
+    // A second session with its own cookies, for a staff user that has a temporary password.
+    const jar = new Map();
+    const tcall = async (method, url, body) => {
+      const headers = { Origin: ORIGIN };
+      if (body !== undefined) headers['Content-Type'] = 'application/json';
+      if (jar.size) headers.Cookie = [...jar].map(([k, v]) => `${k}=${v}`).join('; ');
+      if (jar.get('kl_csrf')) headers['X-CSRF-Token'] = jar.get('kl_csrf');
+      const res = await fetch(`${API}${url}`, { method, headers, body: body !== undefined ? JSON.stringify(body) : undefined });
+      for (const c of res.headers.getSetCookie?.() || []) {
+        const [pair] = c.split(';');
+        const [k, ...v] = pair.split('=');
+        if (!v.join('=') || /Expires=Thu, 01 Jan 1970/i.test(c)) jar.delete(k);
+        else jar.set(k, v.join('='));
+      }
+      const text = await res.text();
+      return { status: res.status, json: text ? JSON.parse(text) : null };
+    };
+    const tempEmail = `Temp.Admin.${Date.now()}@Test.Local`;
+    const tempPw = 'TempPassw0rd!1';
+    const newPw = 'NewPassw0rd!22';
+    const created = await call('POST', '/api/users', { body: { name: 'Temp Password Admin', email: tempEmail, password: tempPw, role: 'admin' } });
+    check('staff user created', created.status === 201 || created.status === 200, created.json);
+    const { MongoClient } = await import('mongodb');
+    const mongo = new MongoClient(process.env.E2E_MONGO_URI);
+    await mongo.connect();
+    const users = mongo.db().collection('users');
+    // What admin:create now does for a new account / --reset-password.
+    await users.updateOne({ email: tempEmail.toLowerCase() }, { $set: { mustChangePassword: true } });
+
+    const tl = await tcall('POST', '/api/auth/login', { email: tempEmail, password: tempPw });
+    check('mixed-case email logs in (stored lowercased)', tl.status === 200, tl.json);
+    check('login reports mustChangePassword', tl.json?.data?.user?.mustChangePassword === true, tl.json?.data?.user);
+    const tme = await tcall('GET', '/api/auth/me');
+    check('/auth/me allowed while change is required', tme.status === 200 && tme.json?.data?.user?.mustChangePassword === true, tme.status);
+    const blocked = await tcall('GET', '/api/articles/admin/list');
+    check('other staff API blocked (403 PASSWORD_CHANGE_REQUIRED)', blocked.status === 403 && blocked.json?.error?.code === 'PASSWORD_CHANGE_REQUIRED', blocked.json);
+    const blockedWrite = await tcall('POST', '/api/categories', { name: 'Blocked', slug: `blocked-${Date.now()}` });
+    check('writes blocked too (403)', blockedWrite.status === 403, blockedWrite.json);
+    const same = await tcall('POST', '/api/auth/change-password', { currentPassword: tempPw, newPassword: tempPw });
+    check('reusing the temporary password is refused (400)', same.status === 400, same.json);
+    const wrong = await tcall('POST', '/api/auth/change-password', { currentPassword: 'NotThePassw0rd', newPassword: newPw });
+    check('wrong current password refused (400)', wrong.status === 400, wrong.json);
+    const changed = await tcall('POST', '/api/auth/change-password', { currentPassword: tempPw, newPassword: newPw });
+    check('password changed (200)', changed.status === 200, changed.json);
+    const open = await tcall('GET', '/api/articles/admin/list');
+    check('dashboard API open after the change (same session, re-issued cookie)', open.status === 200, open.json);
+    const flag = await users.findOne({ email: tempEmail.toLowerCase() }, { projection: { mustChangePassword: 1, passwordHash: 1 } });
+    check('flag cleared and password stored as bcrypt hash', flag?.mustChangePassword === false && /^\$2[aby]\$/.test(flag?.passwordHash || ''), flag?.mustChangePassword);
+    const oldPw = await tcall('POST', '/api/auth/login', { email: tempEmail, password: tempPw });
+    check('old temporary password no longer works (401)', oldPw.status === 401, oldPw.status);
+    await tcall('POST', '/api/auth/logout', {});
+    const out = await tcall('GET', '/api/auth/me');
+    check('logout ends the session (401)', out.status === 401, out.status);
+    await users.deleteOne({ email: tempEmail.toLowerCase() });
+    await mongo.close();
+  } else {
+    console.log('  (skipped: E2E_MONGO_URI not set)');
+  }
+
   console.log('\n[cleanup & logout]');
   for (const id of cleanup) {
     const del = await call('DELETE', `/api/articles/${id}`);

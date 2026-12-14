@@ -7,6 +7,9 @@
  *   npm run admin:create -- --email you@site.in --reset-password
  *   npm run admin:create -- --from-env-file .env      # use ADMIN_EMAIL / ADMIN_PASSWORD / ADMIN_NAME from that file
  *
+ * The account is created (or reset) with a TEMPORARY password: mustChangePassword is set, so after the
+ * first sign-in the dashboard allows nothing but changing it.
+ *
  * The password is typed at a hidden prompt, or (for automation) read from the environment
  * variable NEW_ADMIN_PASSWORD. It is never accepted as a command-line argument, so it does not
  * end up in shell history or process listings.
@@ -111,16 +114,16 @@ async function main() {
     // Reset: new password, unlock, re-activate and sign out every existing session. Role is kept.
     await UserModel.updateOne(
       { _id: existing._id },
-      { $set: { passwordHash, failedLoginAttempts: 0, isActive: true }, $unset: { lockUntil: 1 }, $inc: { tokenVersion: 1 } },
+      { $set: { passwordHash, failedLoginAttempts: 0, isActive: true, mustChangePassword: true }, $unset: { lockUntil: 1 }, $inc: { tokenVersion: 1 } },
     );
-    console.log(`Password reset for ${email} (role: ${existing.role}). Other sessions were signed out.`);
+    console.log(`Password reset for ${email} (role: ${existing.role}). Other sessions were signed out. It must be changed at the next sign-in.`);
     return;
   }
 
   const name = (args.name || (interactive ? await ask('Full name: ') : '') || 'Administrator').slice(0, 100);
   if (name.trim().length < 2) throw new Error('Name must be at least 2 characters.');
-  await UserModel.create({ name, email, role: args.role, passwordHash });
-  console.log(`Created ${args.role} ${email}. Sign in at the admin dashboard (/login).`);
+  await UserModel.create({ name, email, role: args.role, passwordHash, isActive: true, mustChangePassword: true });
+  console.log(`Created ${args.role} ${email}. Sign in at the admin dashboard (/login); the temporary password must be changed at first sign-in.`);
 }
 
 main()

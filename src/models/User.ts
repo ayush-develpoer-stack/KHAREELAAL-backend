@@ -14,6 +14,11 @@ const userSchema = new Schema(
     designation: { type: String, trim: true, maxlength: 120, default: '' },
     createdBy: { type: Schema.Types.ObjectId, ref: 'User' },
     isActive: { type: Boolean, default: true },
+    /**
+     * Set when an account gets a temporary password (admin:create, --reset-password). Until the user
+     * changes it, requireAuth allows only /auth/me, /auth/change-password and logout.
+     */
+    mustChangePassword: { type: Boolean, default: false },
     lastLoginAt: { type: Date },
     /** Incremented on password change / forced logout to invalidate existing JWTs. */
     tokenVersion: { type: Number, default: 0 },

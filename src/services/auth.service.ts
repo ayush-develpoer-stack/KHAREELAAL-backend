@@ -47,7 +47,9 @@ export async function changePassword(userId: string, currentPassword: string, ne
   const user = await UserModel.findById(userId).select('+passwordHash');
   if (!user) throw ApiError.notFound('User not found');
   if (!(await bcrypt.compare(currentPassword, user.passwordHash))) throw ApiError.badRequest('The current password is incorrect');
+  if (await bcrypt.compare(newPassword, user.passwordHash)) throw ApiError.badRequest('The new password must be different from the current one');
   user.passwordHash = await hashPassword(newPassword);
+  user.mustChangePassword = false;
   user.tokenVersion = (user.tokenVersion || 0) + 1; // logs out other sessions
   await user.save();
   return user;

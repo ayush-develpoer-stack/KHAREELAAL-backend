@@ -37,6 +37,9 @@ interface TokenPayload {
 }
 
 export const SESSION_MAX_AGE_MS = 7 * 24 * 3600_000;
+/** Endpoints an account with a temporary password may still use (everything else answers 403). */
+const ALLOWED_WHILE_PASSWORD_CHANGE_REQUIRED = new Set(['GET /api/auth/me', 'POST /api/auth/change-password']);
+
 /** Sliding session: a token older than this is silently re-issued on the next request. */
 const RENEW_AFTER_SECONDS = 24 * 3600;
 
@@ -85,6 +88,12 @@ export async function requireAuth(req: Request, res: Response, next: NextFunctio
   if (!hasPermission(role.permissions, 'dashboard.access')) {
     clearSessionCookies(res);
     return next(ApiError.forbidden('This account does not have dashboard access'));
+  }
+  if (user.mustChangePassword) {
+    const route = `${req.method} ${(req.baseUrl + req.path).replace(/\/+$/, '')}`;
+    if (!ALLOWED_WHILE_PASSWORD_CHANGE_REQUIRED.has(route)) {
+      return next(new ApiError(403, 'Please change your temporary password before continuing.', 'PASSWORD_CHANGE_REQUIRED'));
+    }
   }
   req.user = {
     id: String(user._id),
