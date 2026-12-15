@@ -22,3 +22,4 @@ export * from './Advertisement';
 export * from './NewsSource';
 export * from './NewsItem';
 export * from './AutomationSettings';
+export * from './Social';

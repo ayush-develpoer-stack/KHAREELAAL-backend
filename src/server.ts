@@ -5,6 +5,7 @@ import { createApp } from './app';
 import { runStartupMigrations } from './services/migration.service';
 import { startScheduler, stopScheduler } from './services/scheduler.service';
 import { startNewsWorker, stopNewsWorker } from './services/newsAutomation/worker';
+import { startSocialWorker, stopSocialWorker } from './services/social/social.service';
 import { logger } from './utils/logger';
 
 let server: Server | null = null;
@@ -34,6 +35,8 @@ async function main() {
     logger.info(`AI: ${env.openRouterConfigured ? `enabled (${env.OPENROUTER_MODEL})` : 'not configured'} · Cloudinary: ${env.cloudinaryConfigured ? 'enabled' : 'not configured'} · Email: ${env.resendConfigured ? 'enabled' : 'not configured'}`);
     startScheduler();
     startNewsWorker();
+    // Sends approved social posts every minute (cheap no-op when nothing is queued).
+    if (env.NEWS_AUTOMATION_WORKER_ENABLED) startSocialWorker();
   });
   server.on('error', async (err: NodeJS.ErrnoException) => {
     if (err.code === 'EADDRINUSE') {
@@ -52,6 +55,7 @@ function shutdown(signal: string) {
   logger.info(`${signal} received, shutting down…`);
   stopScheduler();
   stopNewsWorker();
+  stopSocialWorker();
   const finish = async (code: number) => {
     await disconnectDatabase().catch(() => undefined);
     process.exit(code);

@@ -1,0 +1,58 @@
+# Free external scheduler for KHAREELAAL news + social automation.
+#
+# Calls POST /api/news-automation/cron/tick on the backend every 15 minutes. The backend decides what
+# is due (fetching, drafting, sending approved social posts) using its own settings, locks and limits,
+# so a repeated or overlapping call never duplicates work.
+#
+# OFF until you enable it:
+#   1. Settings → Secrets and variables → Actions → Secrets: NEWS_AUTOMATION_CRON_SECRET
+#      (the same value as on Render; never put it in this file).
+#   2. Test once: Actions → "News automation cron" → Run workflow.
+#   3. Enable the schedule: Variables → NEWS_CRON_ENABLED = true.
+#   Optional variable NEWS_CRON_URL overrides the endpoint.
+name: News automation cron
+
+on:
+  schedule:
+    - cron: '*/15 * * * *'
+  workflow_dispatch:
+
+# The job needs no access to the repository.
+permissions: {}
+
+# Never run two ticks at the same time; a late tick waits instead of overlapping.
+concurrency:
+  group: news-automation-cron
+  cancel-in-progress: false
+
+jobs:
+  tick:
+    if: github.event_name == 'workflow_dispatch' || vars.NEWS_CRON_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - name: Trigger the backend
+        env:
+          CRON_URL: ${{ vars.NEWS_CRON_URL || 'https://khareelaal-backend.onrender.com/api/news-automation/cron/tick' }}
+          CRON_SECRET: ${{ secrets.NEWS_AUTOMATION_CRON_SECRET }}
+        run: |
+          set -u
+          if [ -z "${CRON_SECRET}" ]; then
+            echo "::error::Repository secret NEWS_AUTOMATION_CRON_SECRET is not set."
+            exit 1
+          fi
+          # Render free instances sleep; the first request may take up to a minute to wake it.
+          for attempt in 1 2 3; do
+            code=$(curl -sS -o response.txt -w '%{http_code}' --max-time 90 -X POST \
+              -H "X-Cron-Secret: ${CRON_SECRET}" "${CRON_URL}" || echo "000")
+            echo "Attempt ${attempt}: HTTP ${code}"
+            case "${code}" in
+              202) echo "Tick accepted."; exit 0 ;;
+              401) echo "::error::The backend rejected the cron secret (it differs from Render's NEWS_AUTOMATION_CRON_SECRET)."; exit 1 ;;
+              503) echo "::error::NEWS_AUTOMATION_CRON_SECRET is not set on the backend (Render)."; exit 1 ;;
+              429) echo "Rate limited; the next scheduled tick will run normally."; exit 0 ;;
+            esac
+            sleep 20
+          done
+          echo "::warning::The backend did not accept the tick after 3 attempts (last HTTP ${code})."
+          exit 1

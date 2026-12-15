@@ -45,6 +45,11 @@ export const PERMISSIONS = {
   'reports.view': { group: 'Reports', label: 'View reports' },
   'reports.export': { group: 'Reports', label: 'Download report CSVs' },
 
+  // Social media
+  'social.view': { group: 'Social media', label: 'Social media: view posts, accounts and publishing history' },
+  'social.publish': { group: 'Social media', label: 'Social media: edit captions, approve, publish and retry posts' },
+  'social.manage': { group: 'Social media', label: 'Social media: connect accounts and change settings' },
+
   // Newsletter
   'newsletter.manage': { group: 'Newsletter', label: 'Manage subscribers and send newsletters' },
 
@@ -109,6 +114,7 @@ export const SYSTEM_ROLES: RoleDefinition[] = [
       'articles.review', 'articles.approve', 'articles.publish', 'articles.flags', 'articles.delete', 'articles.translate',
       'categories.manage', 'tags.manage', 'authors.manage', 'media.upload', 'media.manage',
       'ai.use', 'ai.stats', 'automation.view', 'automation.manage',
+      'social.view', 'social.publish', 'social.manage',
       'submissions.view', 'submissions.manage',
       'analytics.view', 'reports.view', 'reports.export',
       'newsletter.manage',
@@ -128,7 +134,7 @@ export const SYSTEM_ROLES: RoleDefinition[] = [
       'articles.create', 'articles.edit_own', 'articles.view_all', 'articles.edit_any', 'articles.submit',
       'articles.review', 'articles.translate',
       'tags.manage', 'media.upload',
-      'ai.use', 'automation.view',
+      'ai.use', 'automation.view', 'social.view', 'social.publish',
       'submissions.view',
       'reports.view', 'scheduler.view',
     ],

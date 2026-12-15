@@ -15,6 +15,7 @@ import { logger } from '../utils/logger';
 import { docToPlainText, type RichDoc } from '../utils/richText';
 import { notifyPermission, notifyUsers } from './notification.service';
 import { hasPermission, resolveRole } from './rbac.service';
+import { onArticlePublished } from './social/social.service';
 
 /**
  * Editorial workflow (state machine). Every transition:
@@ -332,6 +333,7 @@ export async function publishNow(id: string, actor: WorkflowActor, approveAiCont
   article.set('workflow.publishedBy', actor.id);
   await transition(article, 'published', 'published', actor);
   await markSourceSubmissionPublished(article);
+  onArticlePublished(article._id);
   await notifyUsers([String(article.createdBy)], { type: 'article.published', title: 'Your article was published', message: article.title, link: link(article), article: String(article._id) }, actor.id);
   return article;
 }
@@ -467,6 +469,7 @@ export async function executePublishJob(job: ScheduledJobDocument): Promise<'pub
     logger.info(`Scheduler: published article ${article._id} "${article.title}"`);
     await recordHistory(article._id, 'published', null, { from: 'scheduled', to: 'published', note: 'Published as scheduled' });
     await markSourceSubmissionPublished(article);
+    onArticlePublished(article._id);
     await notifyUsers([String(article.createdBy)], { type: 'article.published', title: 'Your scheduled article was published', message: article.title, link: link(article), article: String(article._id) });
     return 'published';
   }

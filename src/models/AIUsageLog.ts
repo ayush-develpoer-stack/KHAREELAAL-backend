@@ -5,7 +5,7 @@ const aiUsageLogSchema = new Schema(
   {
     user: { type: Schema.Types.ObjectId, ref: 'User', index: true },
     article: { type: Schema.Types.ObjectId, ref: 'Article' },
-    action: { type: String, enum: ['generate_article', 'regenerate_field', 'translate_article', 'moderate_submission', 'news_draft'], required: true },
+    action: { type: String, enum: ['generate_article', 'regenerate_field', 'translate_article', 'moderate_submission', 'news_draft', 'social_caption'], required: true },
     submission: { type: Schema.Types.ObjectId, ref: 'PublicSubmission' },
     field: { type: String, default: '' },
     model: { type: String, required: true },

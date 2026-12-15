@@ -11,6 +11,7 @@ import { analyticsRouter, dashboardRouter, moderationRouter, notificationRouter,
 import mediaRoutes from './media.routes';
 import newsletterRoutes from './newsletter.routes';
 import newsAutomationRoutes from './newsAutomation.routes';
+import socialRoutes from './social.routes';
 import { permissionRouter, roleRouter } from './role.routes';
 import schedulerRoutes from './scheduler.routes';
 import seoRoutes from './seo.routes';
@@ -60,5 +61,6 @@ router.use('/settings', settingsRoutes);
 router.use('/seo', seoRoutes);
 router.use('/ads', adsRoutes);
 router.use('/news-automation', newsAutomationRoutes);
+router.use('/social', socialRoutes);
 
 export default router;

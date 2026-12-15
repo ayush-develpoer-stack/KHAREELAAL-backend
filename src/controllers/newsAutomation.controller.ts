@@ -11,6 +11,7 @@ import { dashboardStats, getItemDetail, listItems, listLogs, queueCounts } from 
 import { assertSafeUrl, FetchError } from '../services/newsAutomation/safeFetch';
 import { getAutomationSettings, usageSnapshot } from '../services/newsAutomation/settings';
 import { getWorkerStatus, triggerCycle, triggerQueueSoon } from '../services/newsAutomation/worker';
+import { triggerSocialSoon } from '../services/social/social.service';
 import { FeedParseError } from '../services/newsAutomation/feedParser';
 import { ApiError } from '../utils/ApiError';
 import { sendSuccess } from '../utils/response';
@@ -291,6 +292,8 @@ export async function cronTick(req: Request, res: Response) {
   const b = crypto.createHash('sha256').update(secret).digest();
   if (!given || !crypto.timingSafeEqual(a, b)) throw ApiError.unauthorized('Invalid cron secret');
   triggerCycle('cron');
+  // The same free external cron also sends due social posts (Render free instances sleep).
+  triggerSocialSoon();
   sendSuccess(res, { started: true }, 202);
 }
 

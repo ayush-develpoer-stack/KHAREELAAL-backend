@@ -68,6 +68,21 @@ const schema = z.object({
   /** Secret for POST /api/news-automation/cron/tick (external scheduler, e.g. Render Cron Job). Min 32 chars. */
   NEWS_AUTOMATION_CRON_SECRET: optionalString,
 
+  /* Social media automation (official APIs only). Tokens are stored encrypted with this secret. */
+  /** 32+ random characters. Required before any social account can be connected. Changing it disconnects all accounts. */
+  SOCIAL_TOKEN_SECRET: optionalString,
+  META_GRAPH_BASE_URL: z.string().url().default('https://graph.facebook.com'),
+  META_GRAPH_VERSION: z.string().regex(/^v\d+\.\d+$/).default('v26.0'),
+  /** Optional: lets the server read token expiry (debug_token). Never sent to the browser. */
+  META_APP_ID: optionalString,
+  META_APP_SECRET: optionalString,
+  LINKEDIN_API_BASE_URL: z.string().url().default('https://api.linkedin.com'),
+  /** LinkedIn Marketing API version (YYYYMM). LinkedIn retires versions after about a year. */
+  LINKEDIN_API_VERSION: z.string().regex(/^\d{6}$/).default('202611'),
+  SOCIAL_HTTP_TIMEOUT_MS: z.coerce.number().int().min(2000).max(120000).default(20000),
+  /** Public website address used in social links (default: the first FRONTEND_URL). */
+  PUBLIC_SITE_URL: optionalString,
+
   CLOUDINARY_CLOUD_NAME: optionalString,
   CLOUDINARY_API_KEY: optionalString,
   CLOUDINARY_API_SECRET: optionalString,
@@ -139,6 +154,8 @@ export const env = {
   cookieSecure: raw.COOKIE_SECURE ? raw.COOKIE_SECURE === 'true' : raw.NODE_ENV === 'production',
   cloudinaryConfigured: Boolean(raw.CLOUDINARY_CLOUD_NAME && raw.CLOUDINARY_API_KEY && raw.CLOUDINARY_API_SECRET),
   openRouterConfigured: Boolean(raw.OPENROUTER_API_KEY),
+  socialTokenSecret: raw.SOCIAL_TOKEN_SECRET && raw.SOCIAL_TOKEN_SECRET.length >= 32 ? raw.SOCIAL_TOKEN_SECRET : undefined,
+  publicSiteUrl: (raw.PUBLIC_SITE_URL || splitOrigins(raw.FRONTEND_URL)[0] || 'http://localhost:3000').replace(/\/$/, ''),
   newsCronSecret: raw.NEWS_AUTOMATION_CRON_SECRET && raw.NEWS_AUTOMATION_CRON_SECRET.length >= 32 ? raw.NEWS_AUTOMATION_CRON_SECRET : undefined,
   /**
    * Local-disk image storage: development (and tests that opt in) only, and only while Cloudinary is

@@ -111,6 +111,10 @@ function aiReply(messages) {
   const system = messages[0]?.content || '';
   const user = messages.at(-1)?.content || '';
   if (system.includes('KHAREELAAL_NEWS_AUTOMATION_DRAFT')) return newsDraftReply(user);
+  if (system.includes('social media posts for KHAREELAAL')) {
+    const post = (p) => ({ caption: `AI कैप्शन (${p}): ${(user.match(/Headline: (.*)/) || [])[1] || ''}`, hashtags: ['#खबर', 'Bhopal'] });
+    return { imageText: 'भोपाल की बड़ी खबर', posts: { facebook: post('facebook'), instagram: post('instagram'), linkedin: post('linkedin') } };
+  }
   if (system.includes('screen news tips')) {
     const risky = /RISKY/.test(user);
     return {
@@ -151,11 +155,76 @@ function aiReply(messages) {
     value: 'नया शीर्षक परीक्षण के लिए',
   };
 }
+
+/* ---------- Meta Graph API + LinkedIn stubs (social media automation) ---------- */
+const socialCalls = [];
+const FB_PAGE = { id: '111000111', name: 'KHAREELAAL Test Page', category: 'Media/news company', instagram_business_account: { id: '222000222', username: 'khareelaal_test' } };
+let igContainerSeq = 0;
+let igMediaSeq = 0;
+const containers = new Map();
+function socialRoute(req, res, body) {
+  const u = new URL(req.url, 'http://stub');
+  if (u.pathname === '/__social') return json(res, 200, socialCalls), true;
+  const graph = u.pathname.match(/^\/graph\/(v\d+\.\d+)\/(.+)$/);
+  if (graph) {
+    const params = req.method === 'POST' ? new URLSearchParams(body) : u.searchParams;
+    const token = params.get('access_token') || '';
+    const path = graph[2];
+    const record = { api: 'graph', version: graph[1], method: req.method, path, params: Object.fromEntries([...params].filter(([k]) => k !== 'access_token')), tokenSent: Boolean(token) };
+    socialCalls.push(record);
+    if (!token.startsWith('fb-page-token') && !token.startsWith('fb-user-token')) return json(res, 400, { error: { message: 'Invalid OAuth access token - Cannot parse access token', type: 'OAuthException', code: 190 } }), true;
+    if (req.method === 'GET' && path === 'me') {
+      if (token.startsWith('fb-user-token')) return json(res, 200, { id: '999', name: 'Some Person' }), true;
+      if (token.includes('noig')) return json(res, 200, { ...FB_PAGE, instagram_business_account: undefined }), true;
+      return json(res, 200, FB_PAGE), true;
+    }
+    if (req.method === 'POST' && path === `${FB_PAGE.id}/feed`) {
+      const msg = params.get('message') || '';
+      if (msg.includes('FB_SLOW')) {
+        setTimeout(() => json(res, 200, { id: `${FB_PAGE.id}_slow` }), 3500);
+        return true;
+      }
+      if (msg.includes('FB_DOWN')) return json(res, 503, { error: { message: 'Service temporarily unavailable', code: 2 } }), true;
+      return json(res, 200, { id: `${FB_PAGE.id}_${900 + socialCalls.filter((c) => c.path.endsWith('/feed') && c.method === 'POST').length}` }), true;
+    }
+    if (req.method === 'POST' && path === `${FB_PAGE.instagram_business_account.id}/media`) {
+      if ((params.get('caption') || '').includes('IG_REJECT')) return json(res, 400, { error: { message: 'Only photo or video can be accepted as media type.', code: 9004 } }), true;
+      const id = `cont${++igContainerSeq}`;
+      containers.set(id, 'FINISHED');
+      return json(res, 200, { id }), true;
+    }
+    if (req.method === 'POST' && path === `${FB_PAGE.instagram_business_account.id}/media_publish`) {
+      const c = params.get('creation_id');
+      if (!containers.has(c)) return json(res, 400, { error: { message: 'Invalid creation id', code: 100 } }), true;
+      if (containers.get(c) === 'PUBLISHED') return json(res, 400, { error: { message: 'The media has already been published', code: 9007 } }), true;
+      containers.set(c, 'PUBLISHED');
+      return json(res, 200, { id: `media${++igMediaSeq}` }), true;
+    }
+    if (req.method === 'GET' && containers.has(path)) return json(res, 200, { status_code: containers.get(path), id: path }), true;
+    if (req.method === 'GET' && /^media\d+$/.test(path)) return json(res, 200, { permalink: `https://www.instagram.com/p/${path}/` }), true;
+    return json(res, 404, { error: { message: `unknown graph path ${path}`, code: 803 } }), true;
+  }
+  if (u.pathname.startsWith('/li/')) {
+    const auth = String(req.headers.authorization || '');
+    socialCalls.push({ api: 'linkedin', method: req.method, path: u.pathname, version: req.headers['linkedin-version'], restli: req.headers['x-restli-protocol-version'], body: body ? JSON.parse(body) : null, tokenSent: auth.startsWith('Bearer ') });
+    if (auth === 'Bearer li-noaccess-token-0123456789') return json(res, 403, { status: 403, serviceErrorCode: 100, message: 'Not enough permissions to access: organizationAcls.FINDER-roleAssignee' }), true;
+    if (!auth.startsWith('Bearer li-token')) return json(res, 401, { status: 401, serviceErrorCode: 65600, message: 'Invalid access token' }), true;
+    if (u.pathname === '/li/rest/organizationAcls') return json(res, 200, { elements: [{ organization: 'urn:li:organization:333000333', role: 'ADMINISTRATOR', state: 'APPROVED' }] }), true;
+    if (u.pathname === '/li/rest/posts' && req.method === 'POST') {
+      res.writeHead(201, { 'x-restli-id': 'urn:li:share:7000000000000000001' });
+      res.end();
+      return true;
+    }
+    return json(res, 404, { status: 404, message: 'not found' }), true;
+  }
+  return false;
+}
 const stub = http.createServer((req, res) => {
   if (req.method === 'GET' && feedRoute(req, res)) return;
   let body = '';
   req.on('data', (c) => (body += c));
   req.on('end', () => {
+    if (socialRoute(req, res, body)) return;
     let data = {};
     try {
       data = body ? JSON.parse(body) : {};
@@ -240,6 +309,12 @@ const serverEnv = {
   NEWS_AUTOMATION_TICK_MS: '5000',
   OPENAI_API_KEY: 'stub-openai-key',
   OPENAI_BASE_URL: `http://127.0.0.1:${STUB_PORT}/v1`,
+  // Social media automation: Graph API / LinkedIn stubs, short timeout for the "outcome unknown" test.
+  SOCIAL_TOKEN_SECRET: 'test-social-token-secret-0123456789-abcdef',
+  META_GRAPH_BASE_URL: `http://127.0.0.1:${STUB_PORT}/graph`,
+  LINKEDIN_API_BASE_URL: `http://127.0.0.1:${STUB_PORT}/li`,
+  SOCIAL_HTTP_TIMEOUT_MS: '2000',
+  PUBLIC_SITE_URL: 'https://khareelaal.test',
 };
 // A server left over from an aborted run would silently answer instead of a fresh one.
 if (await fetch(`http://127.0.0.1:${API_PORT}/api/health`).then(() => true, () => false)) {
@@ -261,8 +336,9 @@ try {
   const a = await run('node', ['tests/e2e.mjs'], testEnv);
   const b = await run('node', ['tests/workflow.e2e.mjs'], testEnv);
   const c = await run('node', ['tests/news-automation.e2e.mjs'], { ...testEnv, E2E_CRON_SECRET: serverEnv.NEWS_AUTOMATION_CRON_SECRET });
-  code = a || b || c;
-  console.log(`\n=== Suites: e2e ${a === 0 ? 'PASSED' : 'FAILED'}, workflow ${b === 0 ? 'PASSED' : 'FAILED'}, news-automation ${c === 0 ? 'PASSED' : 'FAILED'} ===`);
+  const d = await run('node', ['tests/social.e2e.mjs'], { ...testEnv, E2E_CRON_SECRET: serverEnv.NEWS_AUTOMATION_CRON_SECRET });
+  code = a || b || c || d;
+  console.log(`\n=== Suites: e2e ${a === 0 ? 'PASSED' : 'FAILED'}, workflow ${b === 0 ? 'PASSED' : 'FAILED'}, news-automation ${c === 0 ? 'PASSED' : 'FAILED'}, social ${d === 0 ? 'PASSED' : 'FAILED'} ===`);
 } catch (err) {
   console.error(err);
 } finally {
