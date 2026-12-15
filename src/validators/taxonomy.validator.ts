@@ -1,3 +1,4 @@
+import { IMAGE_LICENSES } from '../models/shared';
 import { z } from 'zod';
 import { HOME_LAYOUTS } from '../models/Category';
 import { httpUrl, imageInput, objectId, optionalTrimmed, slugInput, socialLinksInput } from './common';
@@ -105,6 +106,8 @@ export const mediaUpdateSchema = z.object({
   alt: optionalTrimmed(300),
   caption: optionalTrimmed(500),
   credit: optionalTrimmed(200),
+  license: z.enum(IMAGE_LICENSES).optional(),
+  licenseNote: optionalTrimmed(300),
 });
 
 export const mediaListQuery = z.object({
@@ -118,6 +121,8 @@ export const uploadFieldsSchema = z.object({
   alt: optionalTrimmed(300),
   caption: optionalTrimmed(500),
   credit: optionalTrimmed(200),
+  license: z.enum(IMAGE_LICENSES).optional(),
+  licenseNote: optionalTrimmed(300),
   usage: z.enum(['featured', 'content', 'avatar', 'branding', 'general', 'ad']).optional(),
 });
 

@@ -1,6 +1,10 @@
 import { Schema } from 'mongoose';
 
 /** Image reference stored on documents. `publicId` links back to Cloudinary / Media. */
+/** Rights basis of an image. '' = not recorded (older images). */
+export const IMAGE_LICENSES = ['', 'own', 'licensed', 'agency', 'creative_commons', 'public_domain', 'government', 'handout'] as const;
+export type ImageLicense = (typeof IMAGE_LICENSES)[number];
+
 export const imageSubSchema = new Schema(
   {
     url: { type: String, trim: true, maxlength: 2048 },
@@ -10,6 +14,10 @@ export const imageSubSchema = new Schema(
     alt: { type: String, trim: true, maxlength: 300, default: '' },
     caption: { type: String, trim: true, maxlength: 500, default: '' },
     credit: { type: String, trim: true, maxlength: 200, default: '' },
+    /** Rights basis for using the image (see IMAGE_LICENSES). Empty on older images. */
+    license: { type: String, enum: IMAGE_LICENSES, default: '' },
+    /** Licence / agreement / photographer reference, or the source page for CC / government images. */
+    licenseNote: { type: String, trim: true, maxlength: 300, default: '' },
   },
   { _id: false },
 );

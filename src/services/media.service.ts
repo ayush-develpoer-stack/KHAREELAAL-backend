@@ -1,3 +1,4 @@
+import type { ImageLicense } from '../models/shared';
 import { AdvertisementModel, ArticleModel, AuthorModel, MediaModel, WebsiteSettingsModel } from '../models';
 import { ApiError } from '../utils/ApiError';
 import { buildPaginationMeta } from '../utils/response';
@@ -19,7 +20,7 @@ const FOLDER_BY_USAGE: Record<Usage, string> = {
 
 export async function uploadMedia(
   file: Express.Multer.File,
-  meta: { alt?: string; caption?: string; credit?: string; usage?: Usage },
+  meta: { alt?: string; caption?: string; credit?: string; license?: ImageLicense; licenseNote?: string; usage?: Usage },
   userId: string,
 ) {
   const usage = meta.usage || 'general';
@@ -30,6 +31,8 @@ export async function uploadMedia(
     alt: meta.alt || '',
     caption: meta.caption || '',
     credit: meta.credit || '',
+    license: meta.license || '',
+    licenseNote: meta.licenseNote || '',
     usage,
     uploadedBy: userId,
   });
@@ -51,7 +54,7 @@ export async function listMedia(query: { page?: number; limit?: number; q?: stri
   return { items, meta: buildPaginationMeta(page, limit, total) };
 }
 
-export async function updateMediaMeta(id: string, meta: { alt?: string; caption?: string; credit?: string }) {
+export async function updateMediaMeta(id: string, meta: { alt?: string; caption?: string; credit?: string; license?: ImageLicense; licenseNote?: string }) {
   const media = await MediaModel.findByIdAndUpdate(id, { $set: meta }, { returnDocument: 'after' }).lean();
   if (!media) throw ApiError.notFound('Media not found');
   // Keep alt text on featured images in sync.

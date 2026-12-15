@@ -13,6 +13,8 @@ export interface ChatResult<T = unknown> {
   model: string;
   usage: { promptTokens: number; completionTokens: number; totalTokens: number };
   durationMs: number;
+  /** Actual cost in USD when OpenRouter reports it (usage accounting); undefined otherwise. */
+  costUsd?: number;
 }
 
 /** Thrown by this service; carries a stable code for logging & UI messages. */
@@ -72,6 +74,8 @@ export async function chatJson<T = unknown>(
         temperature: options.temperature ?? 0.4,
         max_tokens: options.maxTokens ?? 4000,
         response_format: { type: 'json_object' },
+        // Ask OpenRouter to report the real cost of the call (used for budget tracking).
+        usage: { include: true },
       }),
     });
   } catch (err: any) {
@@ -137,5 +141,6 @@ export async function chatJson<T = unknown>(
       totalTokens: body?.usage?.total_tokens ?? 0,
     },
     durationMs: Date.now() - started,
+    costUsd: typeof body?.usage?.cost === 'number' ? body.usage.cost : undefined,
   };
 }

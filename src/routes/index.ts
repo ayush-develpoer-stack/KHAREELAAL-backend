@@ -10,6 +10,7 @@ import categoryRoutes from './category.routes';
 import { analyticsRouter, dashboardRouter, moderationRouter, notificationRouter, reportRouter } from './insights.routes';
 import mediaRoutes from './media.routes';
 import newsletterRoutes from './newsletter.routes';
+import newsAutomationRoutes from './newsAutomation.routes';
 import { permissionRouter, roleRouter } from './role.routes';
 import schedulerRoutes from './scheduler.routes';
 import seoRoutes from './seo.routes';
@@ -58,5 +59,6 @@ router.use('/scheduler', schedulerRoutes);
 router.use('/settings', settingsRoutes);
 router.use('/seo', seoRoutes);
 router.use('/ads', adsRoutes);
+router.use('/news-automation', newsAutomationRoutes);
 
 export default router;

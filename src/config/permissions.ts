@@ -33,6 +33,8 @@ export const PERMISSIONS = {
   // AI
   'ai.use': { group: 'AI', label: 'Generate content with AI' },
   'ai.stats': { group: 'AI', label: 'View AI usage statistics' },
+  'automation.view': { group: 'AI', label: 'AI News Automation: view collected news and the approval queue' },
+  'automation.manage': { group: 'AI', label: 'AI News Automation: manage sources, limits and settings' },
 
   // Public submissions
   'submissions.view': { group: 'Reader submissions', label: 'View reader submissions' },
@@ -106,7 +108,7 @@ export const SYSTEM_ROLES: RoleDefinition[] = [
       'articles.create', 'articles.edit_own', 'articles.view_all', 'articles.edit_any', 'articles.submit',
       'articles.review', 'articles.approve', 'articles.publish', 'articles.flags', 'articles.delete', 'articles.translate',
       'categories.manage', 'tags.manage', 'authors.manage', 'media.upload', 'media.manage',
-      'ai.use', 'ai.stats',
+      'ai.use', 'ai.stats', 'automation.view', 'automation.manage',
       'submissions.view', 'submissions.manage',
       'analytics.view', 'reports.view', 'reports.export',
       'newsletter.manage',
@@ -126,7 +128,7 @@ export const SYSTEM_ROLES: RoleDefinition[] = [
       'articles.create', 'articles.edit_own', 'articles.view_all', 'articles.edit_any', 'articles.submit',
       'articles.review', 'articles.translate',
       'tags.manage', 'media.upload',
-      'ai.use',
+      'ai.use', 'automation.view',
       'submissions.view',
       'reports.view', 'scheduler.view',
     ],

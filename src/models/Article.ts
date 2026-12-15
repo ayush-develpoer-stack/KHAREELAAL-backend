@@ -36,6 +36,42 @@ const sourceReferenceSchema = new Schema(
   { _id: false },
 );
 
+export const FACT_CHECK_STATUSES = ['not_checked', 'partially_verified', 'verified', 'conflicting', 'needs_review'] as const;
+export type FactCheckStatus = (typeof FACT_CHECK_STATUSES)[number];
+
+const factClaimSchema = new Schema(
+  {
+    text: { type: String, trim: true, maxlength: 400 },
+    /** confirmed | official_claim | allegation (as classified by the draft, shown to the editor). */
+    type: { type: String, trim: true, maxlength: 30 },
+    /** Names of the cited sources. */
+    sources: { type: [String], default: [] },
+    /** supported | partial | unsupported | conflict: automated metadata check, never a verification. */
+    check: { type: String, trim: true, maxlength: 20 },
+    detail: { type: String, trim: true, maxlength: 400, default: '' },
+  },
+  { _id: false },
+);
+
+const internalLinkSchema = new Schema(
+  {
+    article: { type: Schema.Types.ObjectId, ref: 'Article' },
+    title: { type: String, trim: true, maxlength: 250 },
+    slug: { type: String, trim: true, maxlength: 120 },
+  },
+  { _id: false },
+);
+
+const imageSuggestionSchema = new Schema(
+  {
+    alt: { type: String, trim: true, maxlength: 300, default: '' },
+    caption: { type: String, trim: true, maxlength: 500, default: '' },
+    /** What kind of image would fit (for searching the newsroom's own/licensed library). */
+    brief: { type: String, trim: true, maxlength: 300, default: '' },
+  },
+  { _id: false },
+);
+
 const aiMetaSchema = new Schema(
   {
     model: { type: String, trim: true },
@@ -46,6 +82,34 @@ const aiMetaSchema = new Schema(
     verificationNotes: { type: [String], default: [] },
     approvedBy: { type: Schema.Types.ObjectId, ref: 'User' },
     approvedAt: { type: Date },
+    /* --- News automation (absent on all other articles) --- */
+    provider: { type: String, trim: true },
+    /** The collected story this draft was generated from. */
+    newsItem: { type: Schema.Types.ObjectId, ref: 'NewsItem' },
+    /**
+     * Fact-check status (see FACT_CHECK_STATUSES): not_checked, partially_verified, verified, conflicting, needs_review.
+     * "verified" is only ever set by an editor's explicit action, never by the AI or the automated checks.
+     */
+    verificationStatus: { type: String, trim: true },
+    /** Source coverage of the story cluster (official_source, corroborated, single_source, conflicting…). */
+    sourceCoverage: { type: String, trim: true },
+    /** Key factual claims and the result of the automated cross-check against the cited source metadata. */
+    claims: { type: [factClaimSchema], default: undefined },
+    /** Editor's account of how the facts were checked (latest), plus status history in the article history. */
+    editorVerificationNote: { type: String, trim: true, maxlength: 1000 },
+    /** Existing published KHAREELAAL articles suggested for internal links (never invented URLs). */
+    internalLinks: { type: [internalLinkSchema], default: undefined },
+    /** Text-only suggestions for the editor's own/licensed image (the AI never selects or fetches images). */
+    imageSuggestion: { type: imageSuggestionSchema, default: undefined },
+    /** True when the secondary provider produced this draft because the primary failed. */
+    fallbackUsed: { type: Boolean },
+    /** Topics that need mandatory human verification (politics, crime, communal, health, finance). */
+    sensitivity: { type: [String], default: undefined },
+    /** When true, an editor must mark the facts as verified before the article can be approved or published. */
+    requiresEditorVerification: { type: Boolean },
+    editorVerifiedBy: { type: Schema.Types.ObjectId, ref: 'User' },
+    editorVerifiedAt: { type: Date },
+    estimatedCostUsd: { type: Number },
   },
   { _id: false },
 );
@@ -157,6 +221,8 @@ articleSchema.index({ status: 1, views: -1 });
 articleSchema.index({ updatedAt: -1 });
 articleSchema.index({ createdBy: 1, status: 1, updatedAt: -1 });
 articleSchema.index({ status: 1, 'en.status': 1, publishedAt: -1 });
+// AI News Automation dashboard counts (partial: only automated articles carry ai.newsItem).
+articleSchema.index({ 'ai.newsItem': 1, status: 1 }, { partialFilterExpression: { 'ai.newsItem': { $exists: true } }, name: 'automation_articles' });
 articleSchema.index(
   { title: 'text', subtitle: 'text', excerpt: 'text', contentText: 'text', focusKeyword: 'text' },
   {

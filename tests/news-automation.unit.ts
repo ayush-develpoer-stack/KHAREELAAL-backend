@@ -1,0 +1,193 @@
+/**
+ * Unit tests for the news automation building blocks (no database, no network).
+ *   npm run test:news-unit
+ */
+process.env.NODE_ENV = 'test';
+process.env.MONGODB_URI ||= 'mongodb://127.0.0.1:1/unit-test-not-used';
+process.env.JWT_SECRET ||= 'unit-test-secret-that-is-long-enough-123456';
+delete process.env.NEWS_FETCH_ALLOW_PRIVATE_HOSTS;
+
+let passed = 0;
+let failed = 0;
+function check(name: string, condition: boolean, info?: unknown) {
+  if (condition) {
+    passed += 1;
+    console.log(`  ✔ ${name}`);
+  } else {
+    failed += 1;
+    console.log(`  ✘ ${name}`, info !== undefined ? JSON.stringify(info).slice(0, 300) : '');
+  }
+}
+function throwsCode(fn: () => unknown, code: string) {
+  try {
+    fn();
+    return false;
+  } catch (e: any) {
+    return e?.code === code;
+  }
+}
+
+async function main() {
+  const { isBlockedAddress, assertSafeUrl, parseRobots, robotsAllows, safeFetch } = await import('../src/services/newsAutomation/safeFetch');
+  const { normalizeUrl, normalizeTitle, titleSimilarity, extractNumbers } = await import('../src/services/newsAutomation/dedupe');
+  const { parseFeedXml, parseJsonApi, toPlainText } = await import('../src/services/newsAutomation/feedParser');
+  const { detectSensitivity, precheckCluster } = await import('../src/services/newsAutomation/sensitivity');
+
+  console.log('SSRF guard');
+  for (const ip of ['127.0.0.1', '10.1.2.3', '172.20.0.1', '192.168.1.1', '169.254.169.254', '100.64.0.1', '0.0.0.0', '::1', '::', 'fe80::1', 'fd00::1', '::ffff:127.0.0.1', '::ffff:169.254.169.254', '64:ff9b::a9fe:a9fe', '2002:7f00:1::1', '224.0.0.1']) {
+    check(`blocks ${ip}`, isBlockedAddress(ip));
+  }
+  for (const ip of ['8.8.8.8', '1.1.1.1', '2606:4700:4700::1111', '::ffff:8.8.8.8']) check(`allows ${ip}`, !isBlockedAddress(ip));
+  check('rejects localhost URL', throwsCode(() => assertSafeUrl('http://localhost/feed'), 'BLOCKED_HOST'));
+  check('rejects metadata IP URL', throwsCode(() => assertSafeUrl('http://169.254.169.254/latest/meta-data'), 'BLOCKED_HOST'));
+  check('rejects IPv6 loopback URL', throwsCode(() => assertSafeUrl('http://[::1]/x'), 'BLOCKED_HOST'));
+  check('rejects decimal-encoded loopback (http://2130706433)', throwsCode(() => assertSafeUrl('http://2130706433/'), 'BLOCKED_HOST'));
+  check('rejects non-standard port', throwsCode(() => assertSafeUrl('https://example.com:8443/feed'), 'BLOCKED_HOST'));
+  check('rejects credentials in URL', throwsCode(() => assertSafeUrl('https://user:pw@example.com/feed'), 'INVALID_URL'));
+  check('rejects file: scheme', throwsCode(() => assertSafeUrl('file:///etc/passwd'), 'INVALID_URL'));
+  check('rejects single-label host', throwsCode(() => assertSafeUrl('http://intranet/feed'), 'BLOCKED_HOST'));
+  check('accepts public https URL', assertSafeUrl('https://pib.gov.in/RssMain.aspx?ModId=6').hostname === 'pib.gov.in');
+  // DNS resolution guard: a hostname that resolves to loopback must be refused at connect time.
+  const viaDns = await safeFetch('http://localtest.me/').then(
+    () => 'fetched',
+    (e: any) => e?.code || 'error',
+  );
+  check('refuses hostname resolving to 127.0.0.1 (localtest.me) at connect time', viaDns === 'BLOCKED_HOST' || viaDns === 'NETWORK_ERROR', viaDns);
+
+  console.log('URL normalisation');
+  check('strips tracking params, www, fragment, trailing slash', normalizeUrl('http://www.ndtv.com/india-news/story-123/?utm_source=rss&utm_medium=x#top') === 'https://ndtv.com/india-news/story-123');
+  check('keeps meaningful params sorted', normalizeUrl('https://site.in/a?b=2&a=1&fbclid=z') === 'https://site.in/a?a=1&b=2');
+  check('AMP variant equals canonical', normalizeUrl('https://m.site.in/news/x/amp') === normalizeUrl('https://site.in/news/x'));
+
+  console.log('Title similarity (Hindi & English)');
+  const a = normalizeTitle('भोपाल में मुख्यमंत्री ने 250 करोड़ की जल परियोजना का शिलान्यास किया');
+  const b = normalizeTitle('मुख्यमंत्री ने भोपाल में 250 करोड़ रुपये की जल परियोजना का किया शिलान्यास');
+  const c = normalizeTitle('इंदौर में भारी बारिश से कई इलाकों में जलभराव');
+  check('same Hindi story, reworded ≥ 0.55', titleSimilarity(a, b) >= 0.55, titleSimilarity(a, b));
+  check('different Hindi story < 0.4', titleSimilarity(a, c) < 0.4, titleSimilarity(a, c));
+  check('Devanagari digits normalised', normalizeTitle('२५० करोड़').includes('250'));
+  const e1 = normalizeTitle('RBI keeps repo rate unchanged at 6.5% for the fifth time');
+  const e2 = normalizeTitle('RBI holds repo rate at 6.5 per cent, fifth time in a row');
+  check('same English story ≥ 0.55', titleSimilarity(e1, e2) >= 0.55, titleSimilarity(e1, e2));
+  check('extractNumbers handles Devanagari and commas', JSON.stringify(extractNumbers('मृतकों की संख्या २३ और 1,200 घायल')) === JSON.stringify(['23', '1200']));
+
+  console.log('Feed parsing');
+  const rss = `<?xml version="1.0"?><rss version="2.0"><channel><title>PIB</title>
+    <item><title><![CDATA[प्रधानमंत्री ने <b>योजना</b> शुरू की]]></title><link>https://pib.gov.in/x?id=1</link><guid>pib-1</guid>
+      <pubDate>Mon, 14 Dec 2026 10:00:00 +0530</pubDate><description><![CDATA[<p>योजना &amp; विवरण <img src="https://pib.gov.in/a.jpg"/></p>]]></description>
+      <content:encoded><![CDATA[FULL TEXT MUST BE IGNORED]]></content:encoded><enclosure url="https://pib.gov.in/a.jpg" type="image/jpeg"/></item>
+    <item><title>Second</title><link>https://pib.gov.in/x?id=2</link></item></channel></rss>`;
+  const r = parseFeedXml(rss);
+  check('RSS: 2 items', r.items.length === 2, r.items.length);
+  check('RSS: CDATA title stripped of HTML', r.items[0].title === 'प्रधानमंत्री ने योजना शुरू की', r.items[0].title);
+  check('RSS: description plain text, entities decoded, no image', r.items[0].description === 'योजना & विवरण', r.items[0].description);
+  check('RSS: full text (content:encoded) not captured', !JSON.stringify(r).includes('FULL TEXT'));
+  check('RSS: date parsed', r.items[0].publishedAt instanceof Date);
+  const atom = `<?xml version="1.0"?><feed xmlns="http://www.w3.org/2005/Atom"><title>Dept</title>
+    <entry><title type="html">Notice &lt;1&gt;</title><link rel="alternate" href="https://dept.gov.in/n1"/><link rel="enclosure" href="https://dept.gov.in/f.pdf"/><id>tag:1</id><updated>2026-12-14T08:00:00Z</updated><summary>Short</summary></entry></feed>`;
+  const at = parseFeedXml(atom);
+  check('Atom: alternate link chosen', at.items[0]?.url === 'https://dept.gov.in/n1', at.items[0]);
+  check('Atom: entity-decoded title', at.items[0]?.title === 'Notice <1>', at.items[0]?.title);
+  let doctypeRejected = false;
+  try {
+    parseFeedXml('<?xml version="1.0"?><!DOCTYPE x [<!ENTITY a "aaaa">]><rss><channel><item><title>&a;</title></item></channel></rss>');
+  } catch {
+    doctypeRejected = true;
+  }
+  check('DOCTYPE/ENTITY feeds rejected (entity expansion)', doctypeRejected);
+  let badXml = false;
+  try {
+    parseFeedXml('<html><body>not a feed</body></html>');
+  } catch {
+    badXml = true;
+  }
+  check('non-feed document rejected', badXml);
+  const api = parseJsonApi(JSON.stringify({ data: { items: [{ headline: 'API story', link: 'https://api.example.com/s/1', publishedAt: '2026-12-14T09:00:00Z' }] } }), { itemsPath: 'data.items', titleField: 'headline', urlField: 'link' });
+  check('JSON API mapping', api.items[0]?.title === 'API story' && api.items[0]?.url === 'https://api.example.com/s/1');
+  check('toPlainText caps length', toPlainText('x '.repeat(2000)).length <= 1001);
+
+  console.log('robots.txt');
+  const rules = parseRobots('User-agent: *\nDisallow: /private\nAllow: /private/rss\n\nUser-agent: BadBot\nDisallow: /');
+  check('robots: disallowed path', !robotsAllows(rules, '/private/x'));
+  check('robots: longer Allow wins', robotsAllows(rules, '/private/rss/feed.xml'));
+  check('robots: other path allowed', robotsAllows(rules, '/rss'));
+  const ours = parseRobots('User-agent: KhareelaalNewsBot\nDisallow: /\n\nUser-agent: *\nAllow: /');
+  check('robots: group for our agent wins over *', !robotsAllows(ours, '/feed'));
+
+  console.log('Sensitivity & pre-check');
+  check('politics detected (Hindi)', detectSensitivity('मुख्यमंत्री ने घोषणा की').includes('politics'));
+  check('crime detected (English)', detectSensitivity('Man arrested for murder').includes('crime'));
+  check('"Madhya Pradesh" alone is not politics', !detectSensitivity('Madhya Pradesh weather update').includes('politics'));
+  const m = (source: string, name: string, title: string, extra: Partial<{ trustLevel: string; rightsMode: string }> = {}) => ({ source, sourceName: name, title, description: '', trustLevel: 'medium', rightsMode: 'metadata_only', ...extra });
+  check('single source → single_source', precheckCluster([m('a', 'A', 'x')]).status === 'single_source');
+  check('two sources → corroborated', precheckCluster([m('a', 'A', 'x'), m('b', 'B', 'x')]).status === 'corroborated');
+  check('official source → official_source', precheckCluster([m('a', 'A', 'x', { trustLevel: 'official' })]).status === 'official_source');
+  const conflict = precheckCluster([m('a', 'A', 'हादसे में 12 की मौत'), m('b', 'B', 'हादसे में 15 की मौत')]);
+  check('differing numbers → conflicting with note', conflict.status === 'conflicting' && conflict.conflicts[0].includes('12') && conflict.conflicts[0].includes('15'), conflict);
+  check('pre-check never claims verification', precheckCluster([m('a', 'A', 'x')]).notes[0].startsWith('Automated pre-check, not a verification'));
+
+
+  /* ---------- Phase 2: sensitivity, classification, fact check ---------- */
+  check('elections flagged', detectSensitivity('विधानसभा उपचुनाव में मतदान आज').includes('elections'));
+  check('allegations flagged', detectSensitivity('Minister accused of bribery in contract').includes('allegations'));
+  check('religion flagged as communal', detectSensitivity('गुरुद्वारा परिसर में विवाद').includes('communal'));
+  check('neutral story not flagged', detectSensitivity('नई ट्रेन का समय बदला').length === 0);
+
+  const { classifyStory, placesIn } = await import('../src/services/newsAutomation/topics');
+  const cats = [
+    { _id: 'c-bhopal', name: 'भोपाल', isDistrict: true },
+    { _id: 'c-sports', name: 'खेल', englishName: 'Sports' },
+    { _id: 'c-biz', name: 'अर्थव्यवस्था', englishName: 'Business & Economy' },
+    { _id: 'c-world', name: 'दुनिया', englishName: 'World' },
+    { _id: 'c-india', name: 'भारत', englishName: 'India' },
+  ];
+  const city = classifyStory('भोपाल में नई सड़क का उद्घाटन', {}, cats);
+  check('district named → city beat, location, district category', city.topics.includes('city') && city.locations.includes('भोपाल') && city.suggestedCategory === 'c-bhopal', city);
+  const state = classifyStory('Rajasthan announces new pension scheme for farmers', {}, cats);
+  check('state named → state beat + government scheme', state.topics.includes('state') && state.topics.includes('government_schemes') && state.locations.includes('Rajasthan'), state);
+  const sport = classifyStory('क्रिकेट: भारत ने मैच जीता', {}, cats);
+  check('sports beat → Sports category', sport.topics.includes('sports') && sport.suggestedCategory === 'c-sports', sport);
+  const biz = classifyStory('Sensex closes higher as markets rally', {}, cats);
+  check('business beat → "Business & Economy" category (partial name match)', biz.topics.includes('business') && biz.suggestedCategory === 'c-biz', biz);
+  const world = classifyStory('संयुक्त राष्ट्र में जलवायु पर बैठक', {}, cats);
+  check('international beat → World category', world.topics.includes('international') && world.suggestedCategory === 'c-world', world);
+  const brk = classifyStory('Breaking: bridge collapses', {}, cats);
+  check('breaking keyword → breaking beat', brk.topics.includes('breaking'));
+  const srcTopic = classifyStory('कार्यक्रम आयोजित', { topics: ['education'], scope: 'national' }, cats);
+  check('source beats are inherited; national scope → national', srcTopic.topics.includes('education') && srcTopic.topics.includes('national'), srcTopic);
+  check('no false "ai" match inside words', !classifyStory('He said the train was late', {}, cats).topics.includes('technology'));
+  check('placesIn matches Hindi and English state names alike', placesIn('मध्य प्रदेश', cats).has('madhya pradesh') && placesIn('Madhya Pradesh', cats).has('madhya pradesh'));
+
+  const { checkClaims } = await import('../src/services/newsAutomation/factCheck');
+  const material = [
+    { name: 'PIB', usable: true, text: 'भोपाल में 250 करोड़ की जल परियोजना' },
+    { name: 'Other paper', usable: false, text: 'भोपाल में 300 करोड़ की परियोजना' },
+  ];
+  const base = { material, editorNotes: '', categories: cats, sourcesConflict: false, sufficientInformation: true, sensitivity: [] as string[] };
+  const ok = checkClaims({ ...base, claims: [{ text: 'भोपाल में 250 करोड़ की परियोजना', type: 'confirmed', sources: [1] }] });
+  check('claim matching cited source → supported → partially_verified (never verified)', ok.claims[0].check === 'supported' && ok.status === 'partially_verified', ok);
+  const num = checkClaims({ ...base, claims: [{ text: 'परियोजना 400 करोड़ की है', type: 'confirmed', sources: [1] }] });
+  check('number absent from cited source → partial with detail', num.claims[0].check === 'partial' && num.claims[0].detail.includes('400'), num);
+  const place = checkClaims({ ...base, claims: [{ text: 'Project in Rajasthan', type: 'confirmed', sources: [1] }] });
+  check('place absent from cited source → partial', place.claims[0].check === 'partial' && place.claims[0].detail.includes('rajasthan'), place);
+  const none = checkClaims({ ...base, claims: [{ text: '5 लाख लाभार्थी', type: 'confirmed', sources: [] }] });
+  check('uncited claim → unsupported → needs_review', none.claims[0].check === 'unsupported' && none.status === 'needs_review', none);
+  const hl = checkClaims({ ...base, claims: [{ text: '300 करोड़', type: 'confirmed', sources: [2] }] });
+  check('claim citing only a headline-only source → unsupported', hl.claims[0].check === 'unsupported', hl);
+  const notes = checkClaims({ ...base, editorNotes: 'संपादक: परियोजना से 5 लाख लोग लाभान्वित होंगे (कलेक्टर कार्यालय)।', claims: [{ text: '5 लाख लोग लाभान्वित', type: 'confirmed', sources: [2] }] });
+  check('editor-verified notes count as a usable basis', notes.claims[0].check === 'supported', notes);
+  const conf = checkClaims({ ...base, sourcesConflict: true, claims: [{ text: '250 करोड़', type: 'confirmed', sources: [1] }] });
+  check('sources disagree → conflicting', conf.status === 'conflicting' && conf.claims[0].check === 'conflict', conf);
+  const sens = checkClaims({ ...base, sensitivity: ['politics'], claims: [{ text: 'भोपाल में 250 करोड़', type: 'confirmed', sources: [1] }] });
+  check('sensitive story → needs_review even when claims match', sens.status === 'needs_review', sens);
+  check('no claims → needs_review', checkClaims({ ...base, claims: [] }).status === 'needs_review');
+  check('thin story → needs_review', checkClaims({ ...base, sufficientInformation: false, claims: [{ text: '250 करोड़', type: 'x', sources: [1] }] }).status === 'needs_review');
+
+  console.log(`\n${passed} passed, ${failed} failed`);
+  process.exit(failed ? 1 : 0);
+}
+
+main().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});

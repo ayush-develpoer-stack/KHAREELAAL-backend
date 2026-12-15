@@ -1,0 +1,261 @@
+import { env } from '../../config/env';
+import { isDatabaseReady } from '../../config/db';
+import { AutomationLockModel, AutomationRunLogModel, NewsItemModel, NewsSourceModel } from '../../models';
+import { logger } from '../../utils/logger';
+import { fetchSource, WORKER_ID } from './fetcher';
+import { claimNextQueued, processClaimedItem } from './generator';
+import { purgeStaleItems } from './queries';
+import { raiseAlert } from './alerts';
+import { getAutomationSettings } from './settings';
+
+/**
+ * News automation worker.
+ *
+ * - Runs inside the API process (like the publishing scheduler) but never blocks requests:
+ *   all work is async network I/O, started from a timer, with small batches.
+ * - A MongoDB lease lock ("news-worker") makes sure only ONE instance runs a cycle at a time,
+ *   even with several Render instances or an external cron call overlapping the timer.
+ *   Individual sources and stories are additionally claimed atomically.
+ * - The timer only *checks* every minute; each source's next fetch time lives in the database
+ *   (nextFetchAt), so the admin-configured interval survives restarts and deploys.
+ * - On Render's free plan the service sleeps when idle and timers stop: configure the external
+ *   trigger POST /api/news-automation/cron/tick (see the report) to keep fetching on schedule.
+ */
+
+const TICK_MS = env.NEWS_AUTOMATION_TICK_MS;
+const LEASE_MS = 10 * 60_000;
+const SOURCES_PER_CYCLE = 25;
+const FETCH_CONCURRENCY = 3;
+const GENERATIONS_PER_CYCLE_HARD_CAP = 10;
+
+let timer: NodeJS.Timeout | null = null;
+let inProcess = false;
+let lastLocalTickAt: Date | null = null;
+
+export type Trigger = 'schedule' | 'manual' | 'cron';
+
+async function acquireLease(): Promise<boolean> {
+  const now = new Date();
+  try {
+    const doc = await AutomationLockModel.findOneAndUpdate(
+      { key: 'news-worker', $or: [{ lockedUntil: { $lte: now } }, { lockedBy: WORKER_ID }] },
+      { $set: { lockedBy: WORKER_ID, lockedUntil: new Date(now.getTime() + LEASE_MS) } },
+      { upsert: true, new: true },
+    );
+    return doc?.lockedBy === WORKER_ID;
+  } catch (err: any) {
+    if (err?.code === 11000) return false; // held by another instance
+    throw err;
+  }
+}
+
+async function releaseLease(summary: Record<string, unknown>, trigger: Trigger, error = '') {
+  await AutomationLockModel.updateOne(
+    { key: 'news-worker', lockedBy: WORKER_ID },
+    { $set: { lockedBy: '', lockedUntil: new Date(0), lastRunAt: new Date(), lastRunTrigger: trigger, lastRunSummary: summary, lastRunError: error } },
+  );
+}
+
+/** Extends the lease while a long cycle (several AI calls) is still working. */
+async function renewLease() {
+  await AutomationLockModel.updateOne({ key: 'news-worker', lockedBy: WORKER_ID }, { $set: { lockedUntil: new Date(Date.now() + LEASE_MS) } }).catch(() => undefined);
+}
+
+async function mapLimit<T>(items: T[], limit: number, fn: (item: T) => Promise<void>) {
+  let i = 0;
+  await Promise.all(
+    Array.from({ length: Math.min(limit, items.length) }, async () => {
+      while (i < items.length) {
+        const item = items[i++];
+        await fn(item);
+      }
+    }),
+  );
+}
+
+/** Drains the generation queue (bounded). Separate from fetching so manual "Generate" works with auto-fetch off. */
+export async function processQueue(maxItems = GENERATIONS_PER_CYCLE_HARD_CAP, onEach?: () => Promise<void>): Promise<Record<string, number>> {
+  const counts: Record<string, number> = {};
+  for (let n = 0; n < maxItems; n += 1) {
+    const item = await claimNextQueued();
+    if (!item) break;
+    const outcome = await processClaimedItem(item);
+    counts[outcome] = (counts[outcome] || 0) + 1;
+    if (onEach) await onEach();
+  }
+  return counts;
+}
+
+async function writeRunLog(trigger: Trigger, startedAt: Date, summary: Record<string, any>, error = '') {
+  const fetch = typeof summary.fetch === 'object' ? summary.fetch : null;
+  const gen = (summary.generation || {}) as Record<string, number>;
+  const drafts = (gen.generated || 0) + (gen.needs_research || 0);
+  const failures = gen.failed || 0;
+  const busy = Boolean(fetch?.sources || summary.autoQueued || Object.keys(gen).length || error || (summary.paused && trigger !== 'schedule'));
+  // Quiet scheduled ticks (nothing due) are not logged, so the log shows real work only.
+  if (!busy && trigger === 'schedule') return;
+  await AutomationRunLogModel.create({
+    trigger,
+    workerId: WORKER_ID,
+    status: error ? 'error' : summary.paused ? 'skipped' : fetch?.errors || failures ? 'partial' : 'success',
+    startedAt,
+    durationMs: Date.now() - startedAt.getTime(),
+    sourcesFetched: fetch?.sources || 0,
+    sourceErrors: fetch?.errors || 0,
+    itemsNew: fetch?.newItems || 0,
+    itemsDuplicate: fetch?.duplicates || 0,
+    autoQueued: summary.autoQueued || 0,
+    drafts,
+    failures,
+    note: summary.paused ? 'Automation is paused' : typeof summary.fetch === 'string' ? summary.fetch : '',
+    error,
+  }).catch((err) => logger.warn(`News automation: writing the run log failed: ${(err as Error).message}`));
+}
+
+/** One full cycle: fetch due sources, auto-queue eligible stories (if enabled), drain the queue. */
+export async function runCycle(trigger: Trigger): Promise<Record<string, unknown>> {
+  if (!isDatabaseReady()) return { skipped: 'database not ready' };
+  if (inProcess) return { skipped: 'a cycle is already running in this instance' };
+  inProcess = true;
+  lastLocalTickAt = new Date();
+  try {
+    if (!(await acquireLease())) return { skipped: 'another instance holds the worker lock' };
+    const summary: Record<string, unknown> = {};
+    const startedAt = new Date();
+    try {
+      const settings = await getAutomationSettings();
+      // Paused: scheduled/cron cycles do nothing automatic. Manual "Fetch now" still works.
+      if (settings.paused && trigger !== 'manual') {
+        summary.paused = true;
+        await releaseLease(summary, trigger);
+        await writeRunLog(trigger, startedAt, summary);
+        return summary;
+      }
+      // 1. Fetch
+      if (settings.autoFetchEnabled || trigger === 'manual') {
+        const now = new Date();
+        const due = await NewsSourceModel.find({ enabled: true, $or: [{ nextFetchAt: { $exists: false } }, { nextFetchAt: null }, { nextFetchAt: { $lte: now } }] })
+          .sort({ priority: -1, nextFetchAt: 1 })
+          .limit(SOURCES_PER_CYCLE)
+          .select('_id')
+          .lean();
+        const fetched = { sources: due.length, newItems: 0, duplicates: 0, errors: 0 };
+        await mapLimit(due, FETCH_CONCURRENCY, async (s) => {
+          const r = await fetchSource(String(s._id), trigger);
+          fetched.newItems += r.itemsNew;
+          fetched.duplicates += r.itemsDuplicate;
+          if (r.status === 'error') fetched.errors += 1;
+        });
+        summary.fetch = fetched;
+        await renewLease();
+      } else {
+        summary.fetch = 'auto-fetch is off';
+      }
+      // 2. Auto-draft (optional; still drafts only — never publishes). Category-based: limited to the
+      //    configured beats; breaking stories and higher-priority sources go first.
+      if (settings.aiGenerationEnabled && settings.autoGenerateDrafts && settings.maxAutoGenerationsPerRun > 0) {
+        const filter: Record<string, unknown> = { status: 'new', isClusterLeader: true, rightsMode: { $in: ['licensed', 'official_public'] } };
+        const topics = (settings.autoGenerateTopics || []) as string[];
+        if (topics.length) filter.topics = { $in: topics };
+        const pool = await NewsItemModel.find(filter)
+          .sort({ priority: -1, createdAt: -1 })
+          .limit(settings.maxAutoGenerationsPerRun * 5)
+          .select('_id status topics priority createdAt')
+          .lean();
+        const candidates = pool
+          .sort((a, b) => Number((b.topics || []).includes('breaking')) - Number((a.topics || []).includes('breaking')) || (b.priority || 0) - (a.priority || 0))
+          .slice(0, settings.maxAutoGenerationsPerRun);
+        let queued = 0;
+        for (const c of candidates) {
+          const r = await NewsItemModel.updateOne({ _id: c._id, status: 'new' }, { $set: { status: 'queued', lastError: '', attempts: 0 } });
+          queued += r.modifiedCount;
+        }
+        summary.autoQueued = queued;
+      }
+      // 3. Generate queued drafts (lease renewed after each AI call)
+      if (settings.aiGenerationEnabled) summary.generation = await processQueue(Math.min(GENERATIONS_PER_CYCLE_HARD_CAP, Math.max(1, settings.maxAutoGenerationsPerRun + 3)), renewLease);
+      // 4. Housekeeping: untouched stories without a draft expire after 30 days.
+      const purged = await purgeStaleItems();
+      if (purged) summary.purged = purged;
+      await releaseLease(summary, trigger);
+      await writeRunLog(trigger, startedAt, summary);
+      return summary;
+    } catch (err) {
+      logger.error('News automation cycle failed', err);
+      const message = err instanceof Error ? err.message.slice(0, 300) : 'error';
+      await releaseLease(summary, trigger, message).catch(() => undefined);
+      await writeRunLog(trigger, startedAt, summary, message);
+      void raiseAlert('cycle-error', 'News automation cycle failed', message);
+      return { ...summary, error: 'cycle failed (see server log)' };
+    }
+  } finally {
+    inProcess = false;
+  }
+}
+
+let queueDraining = false;
+let queueAgain = false;
+/**
+ * Drains the generation queue in the background (used by "Generate"/"Regenerate"/"Retry").
+ * Does not fetch feeds. Items are claimed atomically, so this is safe next to a running cycle.
+ */
+export function triggerQueueSoon() {
+  if (queueDraining) {
+    queueAgain = true;
+    return;
+  }
+  queueDraining = true;
+  setImmediate(async () => {
+    try {
+      do {
+        queueAgain = false;
+        if (!isDatabaseReady()) break;
+        const settings = await getAutomationSettings();
+        if (!settings.aiGenerationEnabled) break;
+        await processQueue();
+      } while (queueAgain);
+    } catch (err) {
+      logger.error('News automation queue drain failed', err);
+    } finally {
+      queueDraining = false;
+    }
+  });
+}
+
+/** Starts a full cycle in the background (admin "Run now" and the cron endpoint). */
+export function triggerCycle(trigger: Trigger) {
+  void runCycle(trigger).catch((err) => logger.error('News automation background cycle failed', err));
+}
+
+export function startNewsWorker() {
+  if (!env.NEWS_AUTOMATION_WORKER_ENABLED) {
+    logger.warn('News automation worker disabled (NEWS_AUTOMATION_WORKER_ENABLED=false)');
+    return;
+  }
+  if (timer) return;
+  logger.info(`News automation worker started (worker ${WORKER_ID}, checks every ${TICK_MS / 1000}s; fetch interval set in the admin)`);
+  timer = setInterval(() => triggerCycle('schedule'), TICK_MS);
+  timer.unref();
+  setTimeout(() => triggerCycle('schedule'), Math.min(15_000, TICK_MS)).unref();
+}
+
+export function stopNewsWorker() {
+  if (timer) clearInterval(timer);
+  timer = null;
+}
+
+export async function getWorkerStatus() {
+  const lock = await AutomationLockModel.findOne({ key: 'news-worker' }).lean();
+  return {
+    enabledInThisInstance: env.NEWS_AUTOMATION_WORKER_ENABLED,
+    timerRunning: Boolean(timer),
+    workerId: WORKER_ID,
+    lastLocalTickAt,
+    lastRunAt: lock?.lastRunAt || null,
+    lastRunTrigger: lock?.lastRunTrigger || '',
+    lastRunSummary: lock?.lastRunSummary || null,
+    lastRunError: lock?.lastRunError || '',
+    lockHeld: Boolean(lock && lock.lockedUntil && new Date(lock.lockedUntil) > new Date()),
+    cronConfigured: Boolean(env.newsCronSecret),
+  };
+}

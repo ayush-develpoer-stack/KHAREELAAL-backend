@@ -93,6 +93,21 @@ function assertPublishable(article: ArticleDocument) {
     problems.push('The article still contains "[पुष्टि करें…]" / "[VERIFY…]" markers. Verify these facts and remove the markers.');
   }
   if (article.featuredImage?.url && !article.featuredImage.alt) problems.push('Alternative text (alt) is required for the featured image');
+  // AI News Automation drafts (only articles with ai.newsItem; all other articles are unaffected).
+  if (article.ai?.newsItem) {
+    const status = article.ai.verificationStatus;
+    if (article.ai.requiresEditorVerification && !article.ai.editorVerifiedAt) {
+      problems.push('This automated story needs an editor to verify its facts first (AI News Automation → "Mark facts verified").');
+    } else if (status === 'conflicting' || status === 'needs_review') {
+      problems.push(`The fact-check status is "${status === 'conflicting' ? 'conflicting information' : 'requires human review'}". Resolve it and mark the facts verified before publishing.`);
+    }
+    if (article.featuredImage?.url && !article.featuredImage.credit) {
+      problems.push('A credit / copyright line is required for the featured image of an automated story (use only licensed or own images).');
+    }
+    if (article.featuredImage?.url && !(article.featuredImage as { license?: string }).license) {
+      problems.push('Record the image rights (own, licensed, agency, Creative Commons, public domain, government or handout) for the featured image of an automated story.');
+    }
+  }
   if (problems.length) throw ApiError.badRequest('The article is not ready for publication', problems.map((message) => ({ path: 'article', message })));
 }
 

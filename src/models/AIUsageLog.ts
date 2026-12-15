@@ -5,10 +5,15 @@ const aiUsageLogSchema = new Schema(
   {
     user: { type: Schema.Types.ObjectId, ref: 'User', index: true },
     article: { type: Schema.Types.ObjectId, ref: 'Article' },
-    action: { type: String, enum: ['generate_article', 'regenerate_field', 'translate_article', 'moderate_submission'], required: true },
+    action: { type: String, enum: ['generate_article', 'regenerate_field', 'translate_article', 'moderate_submission', 'news_draft'], required: true },
     submission: { type: Schema.Types.ObjectId, ref: 'PublicSubmission' },
     field: { type: String, default: '' },
     model: { type: String, required: true },
+    provider: { type: String, default: '' },
+    /** Estimated or provider-reported cost in USD (news automation only; 0 when unknown). */
+    costUsd: { type: Number, default: 0 },
+    costSource: { type: String, enum: ['provider', 'estimated', 'unknown', ''], default: '' },
+    newsItem: { type: Schema.Types.ObjectId, ref: 'NewsItem' },
     promptTokens: { type: Number, default: 0 },
     completionTokens: { type: Number, default: 0 },
     totalTokens: { type: Number, default: 0 },

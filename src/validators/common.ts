@@ -1,3 +1,4 @@
+import { IMAGE_LICENSES } from '../models/shared';
 import { z } from 'zod';
 import { objectId } from '../middleware/validate';
 
@@ -25,6 +26,8 @@ export const imageInput = z
     alt: optionalTrimmed(300),
     caption: optionalTrimmed(500),
     credit: optionalTrimmed(200),
+    license: z.enum(IMAGE_LICENSES).optional(),
+    licenseNote: optionalTrimmed(300),
   })
   .nullable();
 

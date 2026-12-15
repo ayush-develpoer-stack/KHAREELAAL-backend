@@ -49,6 +49,25 @@ const schema = z.object({
   OPENROUTER_BASE_URL: z.string().url().default('https://openrouter.ai/api/v1'),
   OPENROUTER_TIMEOUT_MS: z.coerce.number().int().positive().default(120000),
 
+  /* News automation — optional direct AI providers (OpenRouter above remains the default). */
+  ANTHROPIC_API_KEY: optionalString,
+  OPENAI_API_KEY: optionalString,
+  OPENAI_MODEL: z.string().default('gpt-4o-mini'),
+  /** OpenAI-compatible endpoint (default: OpenAI). Server configuration only; never settable from the admin. */
+  OPENAI_BASE_URL: z.string().url().default('https://api.openai.com/v1'),
+  GEMINI_API_KEY: optionalString,
+  GEMINI_MODEL: z.string().default('gemini-2.5-flash'),
+  AI_PROVIDER_TIMEOUT_MS: z.coerce.number().int().positive().default(180000),
+  /** In-process news worker (checks every minute; fetch cadence comes from the admin settings). */
+  NEWS_AUTOMATION_WORKER_ENABLED: z
+    .string()
+    .optional()
+    .transform((v) => v !== 'false'),
+  /** How often the in-process worker checks for due work (ms). The fetch interval itself is an admin setting. */
+  NEWS_AUTOMATION_TICK_MS: z.coerce.number().int().min(5000).max(3600000).default(60000),
+  /** Secret for POST /api/news-automation/cron/tick (external scheduler, e.g. Render Cron Job). Min 32 chars. */
+  NEWS_AUTOMATION_CRON_SECRET: optionalString,
+
   CLOUDINARY_CLOUD_NAME: optionalString,
   CLOUDINARY_API_KEY: optionalString,
   CLOUDINARY_API_SECRET: optionalString,
@@ -120,6 +139,7 @@ export const env = {
   cookieSecure: raw.COOKIE_SECURE ? raw.COOKIE_SECURE === 'true' : raw.NODE_ENV === 'production',
   cloudinaryConfigured: Boolean(raw.CLOUDINARY_CLOUD_NAME && raw.CLOUDINARY_API_KEY && raw.CLOUDINARY_API_SECRET),
   openRouterConfigured: Boolean(raw.OPENROUTER_API_KEY),
+  newsCronSecret: raw.NEWS_AUTOMATION_CRON_SECRET && raw.NEWS_AUTOMATION_CRON_SECRET.length >= 32 ? raw.NEWS_AUTOMATION_CRON_SECRET : undefined,
   /**
    * Local-disk image storage: development (and tests that opt in) only, and only while Cloudinary is
    * not configured. Hard-off in production whatever the variable says.

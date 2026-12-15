@@ -4,6 +4,7 @@ import { connectDatabase, disconnectDatabase } from './config/db';
 import { createApp } from './app';
 import { runStartupMigrations } from './services/migration.service';
 import { startScheduler, stopScheduler } from './services/scheduler.service';
+import { startNewsWorker, stopNewsWorker } from './services/newsAutomation/worker';
 import { logger } from './utils/logger';
 
 let server: Server | null = null;
@@ -32,6 +33,7 @@ async function main() {
     logger.info(`API listening on http://localhost:${env.PORT} (${env.NODE_ENV}) · health: http://127.0.0.1:${env.PORT}/api/health`);
     logger.info(`AI: ${env.openRouterConfigured ? `enabled (${env.OPENROUTER_MODEL})` : 'not configured'} · Cloudinary: ${env.cloudinaryConfigured ? 'enabled' : 'not configured'} · Email: ${env.resendConfigured ? 'enabled' : 'not configured'}`);
     startScheduler();
+    startNewsWorker();
   });
   server.on('error', async (err: NodeJS.ErrnoException) => {
     if (err.code === 'EADDRINUSE') {
@@ -49,6 +51,7 @@ function shutdown(signal: string) {
   shuttingDown = true;
   logger.info(`${signal} received, shutting down…`);
   stopScheduler();
+  stopNewsWorker();
   const finish = async (code: number) => {
     await disconnectDatabase().catch(() => undefined);
     process.exit(code);

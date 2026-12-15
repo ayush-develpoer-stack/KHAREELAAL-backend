@@ -19,3 +19,6 @@ export * from './AnalyticsEvent';
 export * from './NewsletterSubscriber';
 export * from './NewsletterCampaign';
 export * from './Advertisement';
+export * from './NewsSource';
+export * from './NewsItem';
+export * from './AutomationSettings';

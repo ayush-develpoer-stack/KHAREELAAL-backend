@@ -1,5 +1,5 @@
 import { Schema, model, type InferSchemaType } from 'mongoose';
-import { DEMO_DATA_FIELD, stripVersion } from './shared';
+import { DEMO_DATA_FIELD, IMAGE_LICENSES, stripVersion } from './shared';
 
 const mediaSchema = new Schema(
   {
@@ -13,6 +13,8 @@ const mediaSchema = new Schema(
     alt: { type: String, trim: true, maxlength: 300, default: '' },
     caption: { type: String, trim: true, maxlength: 500, default: '' },
     credit: { type: String, trim: true, maxlength: 200, default: '' },
+    license: { type: String, enum: IMAGE_LICENSES, default: '' },
+    licenseNote: { type: String, trim: true, maxlength: 300, default: '' },
     usage: { type: String, enum: ['featured', 'content', 'avatar', 'branding', 'general', 'ad'], default: 'general', index: true },
     uploadedBy: { type: Schema.Types.ObjectId, ref: 'User' },
   },

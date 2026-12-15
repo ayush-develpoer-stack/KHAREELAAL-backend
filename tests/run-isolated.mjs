@@ -25,9 +25,92 @@ function json(res, status, body) {
   res.writeHead(status, { 'Content-Type': 'application/json' });
   res.end(JSON.stringify(body));
 }
+function newsDraftReply(user) {
+  const cat = (user.match(/^([a-f0-9]{24}) \|/m) || [])[1] || '';
+  // Only the source material counts (the category list contains district names too).
+  const thin = /THIN_STORY/.test(user.split('CATEGORIES')[0]);
+  return {
+    hi: {
+      headline: 'भोपाल में 250 करोड़ की जल परियोजना की आधारशिला रखी गई',
+      subtitle: 'राज्य सरकार की ओर से जारी जानकारी पर आधारित',
+      summary: 'सरकारी विज्ञप्ति के अनुसार भोपाल में जल परियोजना का शिलान्यास हुआ।',
+      body: [
+        { type: 'paragraph', text: 'राज्य सरकार की ओर से जारी विज्ञप्ति के अनुसार, मुख्यमंत्री ने भोपाल में 250 करोड़ रुपये की जल परियोजना का शिलान्यास किया।' },
+        { type: 'paragraph', text: 'परियोजना कब तक पूरी होगी, इसकी जानकारी विज्ञप्ति में नहीं दी गई है [पुष्टि करें: पूरा होने की तारीख]।' },
+      ],
+      seoTitle: 'भोपाल जल परियोजना शिलान्यास', seoDescription: 'भोपाल में 250 करोड़ रुपये की जल परियोजना का शिलान्यास, सरकारी विज्ञप्ति के अनुसार।',
+      ogTitle: 'भोपाल को 250 करोड़ की जल परियोजना', ogDescription: 'सरकारी विज्ञप्ति के आधार पर।',
+    },
+    en: {
+      headline: 'Foundation stone laid for Rs 250 crore water project in Bhopal',
+      subtitle: 'Based on the state government release',
+      summary: 'According to a state government release, the CM laid the foundation of a water project.',
+      body: [{ type: 'paragraph', text: 'According to a release issued by the state government, the Chief Minister laid the foundation stone of a Rs 250 crore water project in Bhopal. [VERIFY: completion date]' }],
+      seoTitle: 'Bhopal water project', seoDescription: 'Rs 250 crore water project foundation laid in Bhopal, according to the state government.',
+      ogTitle: 'Bhopal water project', ogDescription: 'Based on the official release.',
+    },
+    categoryId: cat, subcategoryId: '', focusKeyword: 'भोपाल जल परियोजना', slug: 'bhopal-water-project-foundation-stone',
+    tags: ['भोपाल', 'जल परियोजना'], sensitivity: ['politics'], sufficientInformation: !thin,
+    claims: [
+      { text: '250 करोड़ की परियोजना', type: 'official_claim', sources: [1] },
+      { text: 'परियोजना से 5 लाख लोगों को लाभ', type: 'confirmed', sources: [] },
+    ],
+    missingInformation: ['पूरा होने की तारीख'], verificationNotes: ['विज्ञप्ति से राशि मिलाएँ'],
+    image: { alt: 'भोपाल जल परियोजना स्थल की संपादकीय तस्वीर', caption: 'भोपाल में जल परियोजना (फाइल फोटो)', brief: 'Newsroom photo of the project site or a file photo of the city waterworks' },
+  };
+}
+const feedLog = [];
+function feedRoute(req, res) {
+  const u = new URL(req.url, 'http://stub');
+  const base = `http://127.0.0.1:${STUB_PORT}`;
+  const rss = (items) => `<?xml version="1.0" encoding="UTF-8"?><rss version="2.0"><channel><title>Stub</title>${items.map((i) => `<item><title><![CDATA[${i.t}]]></title><link>${i.l}</link><guid>${i.l}</guid><pubDate>${new Date(Date.now() - 3600_000).toUTCString()}</pubDate><description><![CDATA[<p>${i.d || ''}</p><img src="${base}/img.jpg"/>]]></description><content:encoded><![CDATA[PUBLISHER FULL TEXT]]></content:encoded></item>`).join('')}</channel></rss>`;
+  feedLog.push(u.pathname);
+  switch (u.pathname) {
+    case '/robots.txt':
+      res.writeHead(200, { 'Content-Type': 'text/plain' });
+      return res.end('User-agent: *\nDisallow: /private/\n'), true;
+    case '/feeds/official.xml':
+      if (req.headers['if-none-match'] === '"v1"') return res.writeHead(304).end(), true;
+      res.writeHead(200, { 'Content-Type': 'application/rss+xml', ETag: '"v1"' });
+      return res.end(rss([
+        { t: 'मुख्यमंत्री ने भोपाल में 250 करोड़ की जल परियोजना का शिलान्यास किया', l: `${base}/news/water-project`, d: 'राज्य सरकार की विज्ञप्ति: 250 करोड़ की परियोजना।' },
+        { t: 'इंदौर में नई इलेक्ट्रिक बस सेवा शुरू, 40 बसें चलेंगी', l: `${base}/news/ebus`, d: 'नगर निगम के अनुसार 40 बसें।' },
+        { t: 'FAIL_AI सड़क निर्माण कार्यों की समीक्षा बैठक आयोजित', l: `${base}/news/fail`, d: 'समीक्षा बैठक।' },
+      ])), true;
+    case '/feeds/related.xml':
+      res.writeHead(200, { 'Content-Type': 'application/rss+xml' });
+      return res.end(rss([
+        { t: 'मुख्यमंत्री ने भोपाल में 250 करोड़ रुपये की जल परियोजना का किया शिलान्यास', l: `${base}/other/water`, d: 'दूसरे प्रकाशक का सार' },
+        { t: 'इंदौर इलेक्ट्रिक बस', l: `${base}/news/ebus?utm_source=rss&utm_medium=feed` },
+        { t: 'ग्वालियर में किसानों के लिए नया मंडी भवन खुला', l: `${base}/other/mandi`, d: 'मंडी भवन' },
+      ])), true;
+    case '/feeds/fallback.xml':
+      res.writeHead(200, { 'Content-Type': 'application/rss+xml' });
+      return res.end(rss([{ t: 'FAIL_PRIMARY जबलपुर में नए सरकारी अस्पताल भवन का लोकार्पण', l: `${base}/news/hospital`, d: 'जबलपुर में 120 बिस्तर का अस्पताल भवन।' }])), true;
+    case '/feeds/third.xml':
+      res.writeHead(200, { 'Content-Type': 'application/rss+xml' });
+      return res.end(rss([{ t: 'भोपाल: मुख्यमंत्री ने 250 करोड़ की जल परियोजना का शिलान्यास किया', l: `${base}/third/water` }])), true;
+    case '/private/feed.xml':
+      res.writeHead(200, { 'Content-Type': 'application/rss+xml' });
+      return res.end(rss([{ t: 'should never be read', l: `${base}/private/x` }])), true;
+    case '/feeds/ratelimited':
+      return res.writeHead(429, { 'Retry-After': '120' }).end('slow down'), true;
+    case '/feeds/broken':
+      res.writeHead(200, { 'Content-Type': 'text/html' });
+      return res.end('<html><body>not a feed</body></html>'), true;
+    case '/api/news':
+      if (req.headers['x-api-key'] !== 'test-news-api-key') return json(res, 401, { error: 'unauthorised' }), true;
+      return json(res, 200, { articles: [{ title: 'राज्य स्तरीय खेल प्रतियोगिता का समापन समारोह', url: `${base}/api-story/1`, description: 'खेल', publishedAt: new Date(Date.now() - 7200_000).toISOString() }] }), true;
+    case '/__feedlog':
+      return json(res, 200, feedLog), true;
+    default:
+      return false;
+  }
+}
 function aiReply(messages) {
   const system = messages[0]?.content || '';
   const user = messages.at(-1)?.content || '';
+  if (system.includes('KHAREELAAL_NEWS_AUTOMATION_DRAFT')) return newsDraftReply(user);
   if (system.includes('screen news tips')) {
     const risky = /RISKY/.test(user);
     return {
@@ -69,6 +152,7 @@ function aiReply(messages) {
   };
 }
 const stub = http.createServer((req, res) => {
+  if (req.method === 'GET' && feedRoute(req, res)) return;
   let body = '';
   req.on('data', (c) => (body += c));
   req.on('end', () => {
@@ -79,6 +163,13 @@ const stub = http.createServer((req, res) => {
       return json(res, 400, { message: 'bad json' });
     }
     if (req.url === '/v1/chat/completions') {
+      const last = data.messages?.at(-1)?.content || '';
+      if (String(data.messages?.[0]?.content || '').includes('KHAREELAAL_NEWS_AUTOMATION_DRAFT')) {
+        if (last.includes('FAIL_AI')) return json(res, 503, { error: { message: 'stub provider unavailable' } });
+        // Provider fallback test: the primary (OpenRouter stub key) fails, the secondary (OpenAI stub key) works.
+        if (last.includes('FAIL_PRIMARY') && String(req.headers.authorization || '') === 'Bearer stub-key') return json(res, 503, { error: { message: 'stub primary unavailable' } });
+        return json(res, 200, { model: 'stub/model', choices: [{ message: { content: JSON.stringify(aiReply(data.messages)) }, finish_reason: 'stop' }], usage: { prompt_tokens: 1200, completion_tokens: 900, total_tokens: 2100, cost: 0.0012 } });
+      }
       return json(res, 200, { model: 'stub/model', choices: [{ message: { content: JSON.stringify(aiReply(data.messages)) }, finish_reason: 'stop' }], usage: { prompt_tokens: 10, completion_tokens: 20, total_tokens: 30 } });
     }
     if (req.url === '/emails') {
@@ -142,6 +233,13 @@ const serverEnv = {
   LOCAL_UPLOADS_ENABLED: 'true',
   LOCAL_UPLOADS_DIR: path.join(os.tmpdir(), `khareelaal-test-uploads-${process.pid}`),
   PUBLIC_API_URL: `http://127.0.0.1:${API_PORT}`,
+  // News automation: feeds are served by the local stub (private hosts allowed only in this test mode).
+  NEWS_FETCH_ALLOW_PRIVATE_HOSTS: 'true',
+  NEWS_AUTOMATION_CRON_SECRET: 'test-cron-secret-0123456789-abcdefghijkl',
+  NEWS_API_KEY_TEST: 'test-news-api-key',
+  NEWS_AUTOMATION_TICK_MS: '5000',
+  OPENAI_API_KEY: 'stub-openai-key',
+  OPENAI_BASE_URL: `http://127.0.0.1:${STUB_PORT}/v1`,
 };
 // A server left over from an aborted run would silently answer instead of a fresh one.
 if (await fetch(`http://127.0.0.1:${API_PORT}/api/health`).then(() => true, () => false)) {
@@ -162,8 +260,9 @@ try {
   const testEnv = { E2E_API_URL: `http://127.0.0.1:${API_PORT}`, E2E_EMAIL: ADMIN_EMAIL, E2E_PASSWORD: ADMIN_PASSWORD, E2E_STUB_URL: `http://127.0.0.1:${STUB_PORT}`, E2E_ORIGIN: 'http://localhost:3001', E2E_MONGO_URI: testMongoUri, E2E_JWT_SECRET: serverEnv.JWT_SECRET };
   const a = await run('node', ['tests/e2e.mjs'], testEnv);
   const b = await run('node', ['tests/workflow.e2e.mjs'], testEnv);
-  code = a || b;
-  console.log(`\n=== Suites: e2e ${a === 0 ? 'PASSED' : 'FAILED'}, workflow ${b === 0 ? 'PASSED' : 'FAILED'} ===`);
+  const c = await run('node', ['tests/news-automation.e2e.mjs'], { ...testEnv, E2E_CRON_SECRET: serverEnv.NEWS_AUTOMATION_CRON_SECRET });
+  code = a || b || c;
+  console.log(`\n=== Suites: e2e ${a === 0 ? 'PASSED' : 'FAILED'}, workflow ${b === 0 ? 'PASSED' : 'FAILED'}, news-automation ${c === 0 ? 'PASSED' : 'FAILED'} ===`);
 } catch (err) {
   console.error(err);
 } finally {
