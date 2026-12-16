@@ -324,7 +324,9 @@ export async function assertRobotsAllowed(rawUrl: string) {
       if (res.status >= 200 && res.status < 300) rules = parseRobots(res.body);
     } catch (err) {
       if (err instanceof FetchError && (err.code === 'ROBOTS_UNAVAILABLE' || err.code === 'BLOCKED_HOST')) throw err;
-      throw new FetchError(`robots.txt of ${url.hostname} could not be read; skipping this run`, 'ROBOTS_UNAVAILABLE');
+      // RFC 9309: an unreachable robots.txt means "assume disallowed" for now. Keep the cause for diagnosis.
+      const cause = err instanceof FetchError ? ` (${err.code === 'TIMEOUT' ? 'the site did not answer in time' : err.code === 'NETWORK_ERROR' ? err.message : err.code})` : '';
+      throw new FetchError(`robots.txt of ${url.hostname} could not be read${cause}; skipping this run`, 'ROBOTS_UNAVAILABLE', undefined, undefined, false);
     }
     cached = { rules, fetchedAt: Date.now() };
     robotsCache.set(origin, cached);
