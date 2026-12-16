@@ -217,6 +217,43 @@ function feedRoute(req, res) {
     case '/feeds/broken':
       res.writeHead(200, { 'Content-Type': 'text/html' });
       return res.end('<html><body>not a feed</body></html>'), true;
+    /* ---- feed health cases (source test / fetch diagnostics) ---- */
+    case '/feeds/atom.xml':
+      res.writeHead(200, { 'Content-Type': 'application/atom+xml' });
+      return res.end(`<?xml version="1.0" encoding="utf-8"?><feed xmlns="http://www.w3.org/2005/Atom"><title>Stub Atom</title><entry><title>भोपाल में नई लाइब्रेरी खुली</title><link rel="alternate" href="${base}/atom/1"/><id>${base}/atom/1</id><updated>${new Date().toISOString()}</updated><summary>सार</summary></entry><entry><title>इंदौर में खेल मेला</title><link href="${base}/atom/2"/><id>${base}/atom/2</id><updated>${new Date().toISOString()}</updated></entry></feed>`), true;
+    case '/feeds/rdf.xml':
+      res.writeHead(200, { 'Content-Type': 'application/xml' });
+      return res.end(`<?xml version="1.0"?><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns="http://purl.org/rss/1.0/" xmlns:dc="http://purl.org/dc/elements/1.1/"><channel rdf:about="${base}"><title>Stub RDF</title></channel><item rdf:about="${base}/rdf/1"><title>RDF story</title><link>${base}/rdf/1</link><dc:date>${new Date().toISOString()}</dc:date></item></rdf:RDF>`), true;
+    case '/feeds/govstyle.xml':
+      // Non-standard but real-world: BOM, lowercase <pubdate> in "Weekday, Month D, YYYY,   HH:MM IST".
+      res.writeHead(200, { 'Content-Type': 'text/xml' });
+      return res.end(`\uFEFF<?xml version="1.0" encoding="utf-8"?><rss version="2.0"><channel><title>Gov style</title><item><title>Paddy procurement crosses 8 lakh tonnes</title><link>${base}/gov/1?id=²°²&amp;x=1</link><pubdate>Wednesday, December 16, 2026,   21:57 IST</pubdate><description>Procurement update - 16/12/2026</description></item></channel></rss>`), true;
+    case '/feeds/empty-valid.xml':
+      res.writeHead(200, { 'Content-Type': 'application/rss+xml' });
+      return res.end('<?xml version="1.0"?><rss version="2.0"><channel><title>Nothing today</title></channel></rss>'), true;
+    case '/feeds/empty-body':
+      res.writeHead(200, { 'Content-Type': 'text/xml', 'Content-Length': '0' });
+      return res.end(), true;
+    case '/feeds/invalid.xml':
+      res.writeHead(200, { 'Content-Type': 'application/rss+xml' });
+      return res.end('<?xml version="1.0"?><rss version="2.0"><channel><title>Broken<item><title>x</title></channel></rss>'), true;
+    case '/feeds/cdn-denied':
+      // Shape of an Akamai bot-protection refusal (as served by pib.gov.in to automated clients).
+      res.writeHead(403, { 'Content-Type': 'text/html', 'Server-Timing': 'ak_p; desc="1_2_3"' });
+      return res.end('<HTML><HEAD><TITLE>Access Denied</TITLE></HEAD><BODY><H1>Access Denied</H1>You don\'t have permission to access this server.<P>Reference&#32;&#35;18&#46;abc&#46;123<P>https&#58;&#47;&#47;errors&#46;edgesuite&#46;net&#47;18</BODY></HTML>'), true;
+    case '/feeds/gone':
+      return res.writeHead(404, { 'Content-Type': 'text/html' }).end('<html><body>Not found</body></html>'), true;
+    case '/feeds/server-error':
+      return res.writeHead(500, { 'Content-Type': 'text/plain' }).end('oops'), true;
+    case '/feeds/slow':
+      setTimeout(() => {
+        if (!res.writableEnded && !res.destroyed) res.writeHead(200, { 'Content-Type': 'application/rss+xml' }).end('<rss><channel></channel></rss>');
+      }, 6000);
+      return true;
+    case '/feeds/redirect':
+      return res.writeHead(301, { Location: '/feeds/atom.xml' }).end(), true;
+    case '/feeds/redirect-loop':
+      return res.writeHead(302, { Location: '/feeds/redirect-loop' }).end(), true;
     case '/api/news':
       if (req.headers['x-api-key'] !== 'test-news-api-key') return json(res, 401, { error: 'unauthorised' }), true;
       return json(res, 200, { articles: [{ title: 'राज्य स्तरीय खेल प्रतियोगिता का समापन समारोह', url: `${base}/api-story/1`, description: 'खेल', publishedAt: new Date(Date.now() - 7200_000).toISOString() }] }), true;
@@ -423,6 +460,7 @@ const serverEnv = {
   PUBLIC_API_URL: `http://127.0.0.1:${API_PORT}`,
   // News automation: feeds are served by the local stub (private hosts allowed only in this test mode).
   NEWS_FETCH_ALLOW_PRIVATE_HOSTS: 'true',
+  NEWS_FETCH_TIMEOUT_MS: '3000',
   NEWS_AUTOMATION_CRON_SECRET: 'test-cron-secret-0123456789-abcdefghijkl',
   NEWS_API_KEY_TEST: 'test-news-api-key',
   NEWS_AUTOMATION_TICK_MS: '5000',
@@ -460,9 +498,10 @@ try {
   const c = want('news-automation') ? await run('node', ['tests/news-automation.e2e.mjs'], { ...testEnv, E2E_CRON_SECRET: serverEnv.NEWS_AUTOMATION_CRON_SECRET }) : 0;
   const d = want('social') ? await run('node', ['tests/social.e2e.mjs'], { ...testEnv, E2E_CRON_SECRET: serverEnv.NEWS_AUTOMATION_CRON_SECRET }) : 0;
   const e = want('auto-publish') ? await run('node', ['tests/auto-publish.e2e.mjs'], testEnv) : 0;
+  const f = want('feed-health') ? await run('node', ['tests/feed-health.e2e.mjs'], testEnv) : 0;
   if (only.length) console.log(`(subset run: ${only.join(', ')})`);
-  code = a || b || c || d || e;
-  console.log(`\n=== Suites: e2e ${a === 0 ? 'PASSED' : 'FAILED'}, workflow ${b === 0 ? 'PASSED' : 'FAILED'}, news-automation ${c === 0 ? 'PASSED' : 'FAILED'}, social ${d === 0 ? 'PASSED' : 'FAILED'}, auto-publish ${e === 0 ? 'PASSED' : 'FAILED'} ===`);
+  code = a || b || c || d || e || f;
+  console.log(`\n=== Suites: e2e ${a === 0 ? 'PASSED' : 'FAILED'}, workflow ${b === 0 ? 'PASSED' : 'FAILED'}, news-automation ${c === 0 ? 'PASSED' : 'FAILED'}, social ${d === 0 ? 'PASSED' : 'FAILED'}, auto-publish ${e === 0 ? 'PASSED' : 'FAILED'}, feed-health ${f === 0 ? 'PASSED' : 'FAILED'} ===`);
 } catch (err) {
   console.error(err);
 } finally {

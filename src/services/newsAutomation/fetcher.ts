@@ -2,8 +2,10 @@ import os from 'node:os';
 import { NewsItemModel, NewsSourceModel, SourceFetchLogModel, type NewsSourceDocument } from '../../models';
 import { logger } from '../../utils/logger';
 import { normalizeTitle, normalizeUrl, titleSimilarity } from './dedupe';
-import { FeedParseError, parseFeedXml, parseJsonApi, type ParsedFeedItem } from './feedParser';
+import { FeedParseError, parseFeedXml, parseJsonApi, type FeedFormat, type ParsedFeedItem } from './feedParser';
+import { FEED_ERROR_HINTS, httpFailure } from './feedHealth';
 import { assertRobotsAllowed, FetchError, safeFetch } from './safeFetch';
+import { GENERATION_RIGHTS, type SourceRights } from '../../models/NewsSource';
 import { detectSensitivity } from './sensitivity';
 import { getAutomationSettings, type AutomationSettingsDoc } from './settings';
 import { raiseAlert } from './alerts';
@@ -26,6 +28,7 @@ export interface FetchOutcome {
   itemsNew: number;
   itemsDuplicate: number;
   error?: string;
+  errorCode?: string;
   httpStatus?: number;
 }
 
@@ -51,20 +54,113 @@ function buildRequest(source: NewsSourceDocument): { url: string; headers: Recor
   return { url, headers };
 }
 
-/** Parses a fetched body for a source (also used by the "Test source" preview). */
-export function parseBody(source: Pick<NewsSourceDocument, 'type' | 'apiConfig'>, body: string): ParsedFeedItem[] {
+/** Parses a fetched body; returns the format, the raw entry count and the usable items (title + http(s) link). */
+export function parseFeed(source: Pick<NewsSourceDocument, 'type' | 'apiConfig'>, body: string): { format: FeedFormat; title: string; entries: number; items: ParsedFeedItem[] } {
   const parsed = source.type === 'json_api' ? parseJsonApi(body, source.apiConfig || {}) : parseFeedXml(body);
-  return parsed.items.filter((it) => it.title && /^https?:\/\//i.test(it.url));
+  return { format: parsed.format, title: parsed.title, entries: parsed.items.length, items: parsed.items.filter((it) => it.title && /^https?:\/\//i.test(it.url)) };
 }
 
-/** Fetch + parse without storing anything (admin "Test" button). */
+/** Parses a fetched body for a source (usable items only). */
+export function parseBody(source: Pick<NewsSourceDocument, 'type' | 'apiConfig'>, body: string): ParsedFeedItem[] {
+  return parseFeed(source, body).items;
+}
+
+/** Rights check used by the feed test: does the configuration let AI write from this source? */
+export function rightsCheck(rightsMode: SourceRights | undefined, licenseReference?: string) {
+  const mode = rightsMode || 'metadata_only';
+  const generationAllowed = (GENERATION_RIGHTS as readonly string[]).includes(mode);
+  if (mode === 'licensed' && !licenseReference?.trim()) return { mode, valid: false, generationAllowed: false, message: 'Licensed sources need a licence/agreement reference.' };
+  const message =
+    mode === 'official_public'
+      ? 'Official public information: AI may write original articles from it (attribution required).'
+      : mode === 'licensed'
+        ? 'Licensed: AI may write original articles within the licence terms.'
+        : mode === 'permission_pending'
+          ? 'Permission pending: stories are discovered for editors, but no AI article is written until reuse rights are confirmed.'
+          : 'Headline discovery only: stories are discovered for editors; no AI article is written from this source alone.';
+  return { mode, valid: true, generationAllowed, message };
+}
+
+export interface FeedTestResult {
+  ok: boolean;
+  code: string;
+  message: string;
+  hint: string;
+  httpStatus?: number;
+  contentType: string;
+  format?: FeedFormat;
+  feedTitle: string;
+  validFeed: boolean;
+  empty: boolean;
+  entries: number;
+  itemsFound: number;
+  sample: ParsedFeedItem[];
+  rights: ReturnType<typeof rightsCheck>;
+  durationMs: number;
+  checkedAt: Date;
+}
+
+/**
+ * Genuine backend feed test (admin "Test feed"). Never stores stories. "ok" requires a 2xx answer, a
+ * parseable feed, at least one usable item (or a valid but currently empty feed) and a valid rights
+ * configuration: an HTTP 200 alone is never reported as success. URL/configuration errors still throw (400).
+ */
+export async function testFeed(
+  source: Pick<NewsSourceDocument, 'type' | 'apiConfig' | 'feedUrl'> & { rightsMode?: SourceRights; licenseReference?: string },
+): Promise<FeedTestResult> {
+  const started = Date.now();
+  const rights = rightsCheck(source.rightsMode, source.licenseReference);
+  const base = { contentType: '', feedTitle: '', validFeed: false, empty: false, entries: 0, itemsFound: 0, sample: [] as ParsedFeedItem[], rights, checkedAt: new Date() };
+  const fail = (code: string, message: string, extra: Partial<FeedTestResult> = {}): FeedTestResult => ({
+    ...base,
+    ok: false,
+    code,
+    message,
+    hint: FEED_ERROR_HINTS[code] || 'Feed test failed',
+    durationMs: Date.now() - started,
+    ...extra,
+  });
+  const { url, headers } = buildRequest({ ...source, etag: '', lastModified: '' } as NewsSourceDocument); // CONFIG_ERROR throws (400)
+  let res;
+  try {
+    await assertRobotsAllowed(source.feedUrl);
+    res = await safeFetch(url, { headers });
+  } catch (err) {
+    if (err instanceof FetchError && !['BLOCKED_HOST', 'INVALID_URL', 'CONFIG_ERROR'].includes(err.code)) return fail(err.code, err.message, { httpStatus: err.status });
+    throw err;
+  }
+  const host = new URL(url).hostname;
+  const contentType = String(res.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
+  if (res.status < 200 || res.status >= 300) {
+    const fe = httpFailure(res, host);
+    return fail(fe.code, fe.message, { httpStatus: res.status, contentType });
+  }
+  try {
+    const parsed = parseFeed(source, res.body);
+    const empty = parsed.entries === 0;
+    const common = { httpStatus: res.status, contentType, format: parsed.format, feedTitle: parsed.title, validFeed: true, empty, entries: parsed.entries, itemsFound: parsed.items.length, sample: parsed.items.slice(0, 5) };
+    if (!empty && parsed.items.length === 0) return fail('NO_USABLE_ITEMS', `The feed has ${parsed.entries} entries, but none has both a title and an http(s) link.`, common);
+    if (!rights.valid) return fail('RIGHTS_INVALID', rights.message, common);
+    return {
+      ...base,
+      ...common,
+      ok: true,
+      code: empty ? 'EMPTY_FEED' : 'OK',
+      message: empty ? 'Valid feed, but it currently has no items.' : `Valid ${parsed.format.toUpperCase()} feed: ${parsed.items.length} usable item${parsed.items.length === 1 ? '' : 's'}.`,
+      hint: empty ? 'Valid but currently empty' : 'Feed works',
+      durationMs: Date.now() - started,
+    };
+  } catch (err) {
+    if (err instanceof FeedParseError) return fail(err.code, err.message, { httpStatus: res.status, contentType });
+    throw err;
+  }
+}
+
+/** Backwards-compatible preview (the earlier API shape); throws on failure. */
 export async function previewSource(source: Pick<NewsSourceDocument, 'type' | 'apiConfig' | 'feedUrl' | 'etag' | 'lastModified'>) {
-  await assertRobotsAllowed(source.feedUrl);
-  const { url, headers } = buildRequest({ ...source, etag: '', lastModified: '' } as NewsSourceDocument);
-  const res = await safeFetch(url, { headers });
-  if (res.status < 200 || res.status >= 300) throw new FetchError(`The source answered HTTP ${res.status}`, 'HTTP_ERROR', res.status);
-  const items = parseBody(source, res.body);
-  return { httpStatus: res.status, itemsFound: items.length, sample: items.slice(0, 5) };
+  const r = await testFeed(source);
+  if (!r.ok && !r.validFeed) throw new FetchError(r.message, r.code, r.httpStatus);
+  return { httpStatus: r.httpStatus, itemsFound: r.itemsFound, sample: r.sample };
 }
 
 /**
@@ -151,14 +247,6 @@ function backoffMs(intervalMs: number, failures: number, retryAfterSeconds?: num
   return Math.min(MAX_BACKOFF_MS, intervalMs * 2 ** Math.min(failures, 6));
 }
 
-function parseRetryAfter(value: unknown): number | undefined {
-  const s = String(value || '').trim();
-  if (!s) return undefined;
-  if (/^\d+$/.test(s)) return Number(s);
-  const d = Date.parse(s);
-  return Number.isNaN(d) ? undefined : Math.max(0, Math.round((d - Date.now()) / 1000));
-}
-
 /**
  * Fetches one source. The source document is claimed atomically, so two workers (or a cron call
  * overlapping the timer) never fetch the same source at the same time.
@@ -176,7 +264,6 @@ export async function fetchSource(sourceId: string, trigger: 'schedule' | 'manua
   const intervalMs = settings.fetchIntervalMinutes * 60_000;
   const started = Date.now();
   const outcome: FetchOutcome = { status: 'success', itemsFound: 0, itemsNew: 0, itemsDuplicate: 0 };
-  let retryAfter: number | undefined;
   const update: Record<string, unknown> = { lastFetchAt: now };
   try {
     await assertRobotsAllowed(source.feedUrl);
@@ -185,11 +272,8 @@ export async function fetchSource(sourceId: string, trigger: 'schedule' | 'manua
     outcome.httpStatus = res.status;
     if (res.status === 304) {
       outcome.status = 'not_modified';
-    } else if (res.status === 429 || res.status === 503) {
-      retryAfter = parseRetryAfter(res.headers['retry-after']);
-      throw new FetchError(`Rate limited by the source (HTTP ${res.status})`, 'RATE_LIMITED', res.status, retryAfter);
     } else if (res.status < 200 || res.status >= 300) {
-      throw new FetchError(`The source answered HTTP ${res.status}`, 'HTTP_ERROR', res.status);
+      throw httpFailure(res, new URL(url).hostname);
     } else {
       const items = parseBody(source, res.body)
         .sort((a, b) => (b.publishedAt?.getTime() || 0) - (a.publishedAt?.getTime() || 0))
@@ -203,22 +287,33 @@ export async function fetchSource(sourceId: string, trigger: 'schedule' | 'manua
       update.etag = String(res.headers.etag || '').slice(0, 300);
       update.lastModified = String(res.headers['last-modified'] || '').slice(0, 100);
     }
-    Object.assign(update, { lastSuccessAt: now, lastError: '', consecutiveFailures: 0, lastHttpStatus: outcome.httpStatus, nextFetchAt: new Date(Date.now() + intervalMs) });
+    Object.assign(update, { lastSuccessAt: now, lastError: '', lastErrorCode: '', consecutiveFailures: 0, lastHttpStatus: outcome.httpStatus, nextFetchAt: new Date(Date.now() + intervalMs) });
   } catch (err) {
-    const fe = err instanceof FetchError ? err : err instanceof FeedParseError ? new FetchError(err.message, 'PARSE_ERROR') : null;
+    const fe = err instanceof FetchError ? err : err instanceof FeedParseError ? new FetchError(err.message, err.code) : null;
     const message = fe ? fe.message : 'Unexpected error while fetching (see server log)';
     if (!fe) logger.error(`News fetch: unexpected error for source ${source._id}`, err);
     outcome.status = 'error';
     outcome.error = message;
+    outcome.errorCode = fe?.code || 'UNEXPECTED';
     outcome.httpStatus = fe?.status ?? outcome.httpStatus;
     const failures = (source.consecutiveFailures || 0) + 1;
+    // Permanent refusals (403/404…) wait a day instead of hammering the publisher every cycle.
+    const wait = fe?.permanent ? MAX_BACKOFF_MS : backoffMs(intervalMs, failures, fe?.retryAfterSeconds);
     Object.assign(update, {
       lastError: message,
+      lastErrorCode: outcome.errorCode,
       lastHttpStatus: outcome.httpStatus,
       consecutiveFailures: failures,
-      nextFetchAt: new Date(Date.now() + backoffMs(intervalMs, failures, fe?.retryAfterSeconds ?? retryAfter)),
+      nextFetchAt: new Date(Date.now() + wait),
     });
-    logger.warn(`News fetch failed for "${source.name}" (${failures} in a row): ${message}`);
+    // Safe diagnostics only: source name, host, status and code (never the full URL: keys may be in the query).
+    let host = '';
+    try {
+      host = new URL(source.feedUrl).hostname;
+    } catch {
+      /* invalid URLs are refused on save */
+    }
+    logger.warn(`News fetch failed for "${source.name}" [${host}] code=${outcome.errorCode} status=${outcome.httpStatus ?? '-'} (${failures} in a row${fe?.permanent ? ', permanent: next try in 24 h' : ''}): ${message}`);
     if (failures >= (settings.sourceFailureAlertThreshold || 3)) {
       void raiseAlert(`source:${source._id}`, `News source failing: ${source.name}`, `${failures} fetches in a row have failed. Last error: ${message}`);
     }
@@ -237,6 +332,7 @@ export async function fetchSource(sourceId: string, trigger: 'schedule' | 'manua
     itemsNew: outcome.itemsNew,
     itemsDuplicate: outcome.itemsDuplicate,
     error: outcome.error || '',
+    errorCode: outcome.errorCode || '',
     durationMs: Date.now() - started,
   }).catch(() => undefined);
   return outcome;

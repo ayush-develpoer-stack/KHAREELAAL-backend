@@ -76,6 +76,8 @@ export const sourceTestSchema = z
     type: z.enum(SOURCE_TYPES),
     feedUrl: httpsish,
     apiConfig: apiConfig.optional(),
+    rightsMode: z.enum(SOURCE_RIGHTS).optional(),
+    licenseReference: z.string().trim().max(300).optional(),
   })
   .strict();
 

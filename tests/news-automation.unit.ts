@@ -194,6 +194,27 @@ async function main() {
   check('no claims → needs_review', checkClaims({ ...base, claims: [] }).status === 'needs_review');
   check('thin story → needs_review', checkClaims({ ...base, sufficientInformation: false, claims: [{ text: '250 करोड़', type: 'x', sources: [1] }] }).status === 'needs_review');
 
+  /* ---------- feed health ---------- */
+  const fp = await import('../src/services/newsAutomation/feedParser');
+  const fh = await import('../src/services/newsAutomation/feedHealth');
+  check('date: government style "Wednesday, December 16, 2026,   21:57 IST"', fp.parseLooseDate('Wednesday, December 16, 2026,   21:57 IST')?.toISOString() === '2026-12-16T16:27:00.000Z');
+  check('date: RFC 822 still parsed', fp.parseLooseDate('Wed, 16 Dec 2026 10:00:00 +0530')?.toISOString() === '2026-12-16T04:30:00.000Z');
+  check('date: dd/mm/yyyy read in Indian order (IST midnight)', fp.parseLooseDate('05/11/2026')?.toISOString() === '2026-11-04T18:30:00.000Z');
+  check('date: nonsense → undefined', fp.parseLooseDate('not a date') === undefined);
+  check('HTML page detected', fp.looksLikeHtml('<!DOCTYPE html><html><head><title>x</title></head></html>') && fp.looksLikeHtml('\uFEFF  <HTML><HEAD><TITLE>Access Denied</TITLE>'));
+  check('RSS is not mistaken for HTML', !fp.looksLikeHtml('<?xml version="1.0"?><rss><channel><title>t</title><description>&lt;body&gt;</description></channel></rss>') && !fp.looksLikeHtml('<rss version="2.0"><channel><title>t</title></channel></rss>'));
+  check('empty body → EMPTY_RESPONSE', throwsCode(() => fp.parseFeedXml('  '), 'EMPTY_RESPONSE'));
+  check('unclosed tags → PARSE_ERROR', throwsCode(() => fp.parseFeedXml('<rss><channel><item><title>a</title></rss>'), 'PARSE_ERROR'));
+  check('valid XML that is not a feed → NOT_A_FEED', throwsCode(() => fp.parseFeedXml('<?xml version="1.0"?><urlset><url/></urlset>'), 'NOT_A_FEED'));
+  check('DOCTYPE refused → UNSAFE_XML', throwsCode(() => fp.parseFeedXml('<?xml version="1.0"?><!DOCTYPE x [<!ENTITY a "b">]><rss/>'), 'UNSAFE_XML'));
+  const akamai = fh.httpFailure({ status: 403, headers: { 'server-timing': 'ak_p; desc="1"' }, body: '<HTML><TITLE>Access Denied</TITLE>Reference&#32;&#35;18&#46;ab&#46;1 https&#58;&#47;&#47;errors&#46;edgesuite&#46;net</HTML>' }, 'www.pib.gov.in');
+  check('403 from Akamai → ACCESS_DENIED, permanent, reference kept', akamai.code === 'ACCESS_DENIED' && akamai.permanent && /Akamai/.test(akamai.message) && /18\.ab\.1/.test(akamai.message), akamai.message);
+  const plain403 = fh.httpFailure({ status: 403, headers: {}, body: 'Forbidden' }, 'example.org');
+  check('plain 403 → ACCESS_DENIED without blaming a CDN', plain403.code === 'ACCESS_DENIED' && !/CDN|firewall/.test(plain403.message));
+  check('404 → NOT_FOUND permanent; 429/503 → temporary with Retry-After', fh.httpFailure({ status: 404, headers: {}, body: '' }, 'h').permanent && fh.httpFailure({ status: 429, headers: { 'retry-after': '60' }, body: '' }, 'h').retryAfterSeconds === 60 && !fh.httpFailure({ status: 503, headers: {}, body: '' }, 'h').permanent);
+  const { FETCH_USER_AGENT } = await import('../src/services/newsAutomation/safeFetch');
+  check('User-Agent is an honest bot identity with a contact URL (no browser imitation)', /^KhareelaalNewsBot\/\d/.test(FETCH_USER_AGENT) && /\+https?:\/\//.test(FETCH_USER_AGENT) && !/Mozilla|Chrome|Safari/.test(FETCH_USER_AGENT), FETCH_USER_AGENT);
+
   console.log(`\n${passed} passed, ${failed} failed`);
   process.exit(failed ? 1 : 0);
 }

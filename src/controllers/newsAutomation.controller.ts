@@ -5,7 +5,7 @@ import { AIUsageLogModel, ArticleModel, NewsItemModel, NewsSourceModel, SourceFe
 import { recordHistory } from '../services/publish.service';
 import { recordAudit } from '../services/audit.service';
 import { listProviders } from '../services/newsAutomation/aiProviders';
-import { fetchSource, previewSource } from '../services/newsAutomation/fetcher';
+import { fetchSource, testFeed } from '../services/newsAutomation/fetcher';
 import { queueItem } from '../services/newsAutomation/generator';
 import { dashboardStats, getItemDetail, listItems, listLogs, queueCounts } from '../services/newsAutomation/queries';
 import { assertSafeUrl, FetchError } from '../services/newsAutomation/safeFetch';
@@ -216,12 +216,58 @@ export async function deleteSource(req: Request, res: Response) {
   sendSuccess(res, { deleted: true });
 }
 
+/** "Test feed" in the source editor: a real request + parse + rights check; nothing is stored. */
 export async function testSource(req: Request, res: Response) {
   try {
-    sendSuccess(res, await previewSource({ ...req.body, etag: '', lastModified: '' }));
+    sendSuccess(res, await testFeed(req.body));
   } catch (err) {
     toApiError(err);
   }
+}
+
+/** "Test" on a saved source: same checks, result kept on the source and in its history. Fetch schedule unchanged. */
+export async function testSavedSource(req: Request, res: Response) {
+  const source = await NewsSourceModel.findById(id(req));
+  if (!source) throw ApiError.notFound('Source not found');
+  let result;
+  try {
+    const plain = source.toObject();
+    result = await testFeed({ type: plain.type, feedUrl: plain.feedUrl, apiConfig: plain.apiConfig as any, rightsMode: plain.rightsMode, licenseReference: plain.licenseReference });
+  } catch (err) {
+    toApiError(err);
+  }
+  await NewsSourceModel.updateOne(
+    { _id: source._id },
+    {
+      $set: {
+        lastTest: {
+          at: result.checkedAt,
+          ok: result.ok,
+          code: result.code,
+          message: result.message.slice(0, 600),
+          httpStatus: result.httpStatus,
+          contentType: result.contentType.slice(0, 100),
+          format: result.format || '',
+          validFeed: result.validFeed,
+          empty: result.empty,
+          itemsFound: result.itemsFound,
+          rightsValid: result.rights.valid,
+          generationAllowed: result.rights.generationAllowed,
+        },
+      },
+    },
+  );
+  await SourceFetchLogModel.create({
+    source: source._id,
+    trigger: 'test',
+    status: result.ok ? 'success' : 'error',
+    httpStatus: result.httpStatus,
+    itemsFound: result.itemsFound,
+    error: result.ok ? '' : result.message,
+    errorCode: result.ok ? '' : result.code,
+    durationMs: result.durationMs,
+  }).catch(() => undefined);
+  sendSuccess(res, result);
 }
 
 export async function fetchSourceNow(req: Request, res: Response) {

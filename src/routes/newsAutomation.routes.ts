@@ -45,6 +45,7 @@ router.post('/sources/test', requirePermission('automation.manage'), fetchLimite
 router.put('/sources/:id', requirePermission('automation.manage'), validate({ params: idParams, body: sourceUpdateSchema }), ctrl.updateSource);
 router.delete('/sources/:id', requirePermission('automation.manage'), params, ctrl.deleteSource);
 router.post('/sources/:id/fetch', requirePermission('automation.manage'), fetchLimiter, params, ctrl.fetchSourceNow);
+router.post('/sources/:id/test', requirePermission('automation.manage'), fetchLimiter, params, ctrl.testSavedSource);
 
 router.get('/settings', ctrl.getSettings);
 router.put('/settings', requirePermission('automation.manage'), validate({ body: automationSettingsSchema }), ctrl.updateSettings);

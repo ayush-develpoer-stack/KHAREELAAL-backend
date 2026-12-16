@@ -21,15 +21,22 @@ export class FetchError extends Error {
     public code: string,
     public status?: number,
     public retryAfterSeconds?: number,
+    /** Permanent failures (403, 404, …) are not retried on every cycle; the source backs off for a day. */
+    public permanent = false,
   ) {
     super(message);
     this.name = 'FetchError';
   }
 }
 
-export const FETCH_USER_AGENT = 'KhareelaalNewsBot/1.0 (+news automation; respects robots.txt)';
+/**
+ * Honest, descriptive bot identity (never a browser imitation). The "KhareelaalNewsBot" token is what
+ * robots.txt rules are matched against.
+ */
+export const FETCH_USER_AGENT = `KhareelaalNewsBot/1.1 (+${env.publicSiteUrl}; news headline discovery; respects robots.txt)`;
 const MAX_REDIRECTS = 3;
-const DEFAULT_TIMEOUT_MS = 15_000;
+/** Per-request time limit (override with NEWS_FETCH_TIMEOUT_MS, 1–60 s). */
+const DEFAULT_TIMEOUT_MS = Math.min(60_000, Math.max(1000, Number(process.env.NEWS_FETCH_TIMEOUT_MS) || 15_000));
 const DEFAULT_MAX_BYTES = 3 * 1024 * 1024;
 
 /** Private-host access is only possible outside production, for the isolated test suite. */
@@ -144,11 +151,12 @@ function guardedLookup(hostname: string, options: dns.LookupOptions | number, ca
 /** Politeness: at least this many ms between two requests to the same host from this instance. */
 const HOST_GAP_MS = 2000;
 const lastHit = new Map<string, number>();
-async function politeDelay(host: string) {
+async function politeDelay(host: string): Promise<number> {
   const last = lastHit.get(host) || 0;
   const wait = last + HOST_GAP_MS - Date.now();
   lastHit.set(host, Math.max(Date.now(), last + HOST_GAP_MS));
   if (wait > 0) await new Promise((r) => setTimeout(r, wait));
+  return Math.max(0, wait);
 }
 
 export interface SafeResponse {
@@ -222,10 +230,11 @@ function requestOnce(url: URL, options: SafeFetchOptions, deadline: number): Pro
 
 /** GET with SSRF protection, manual redirect validation, size/time limits. Non-2xx statuses are returned, not thrown. */
 export async function safeFetch(rawUrl: string, options: SafeFetchOptions = {}): Promise<SafeResponse> {
-  const deadline = Date.now() + (options.timeoutMs ?? DEFAULT_TIMEOUT_MS);
+  let deadline = Date.now() + (options.timeoutMs ?? DEFAULT_TIMEOUT_MS);
   let url = assertSafeUrl(rawUrl);
   for (let hop = 0; hop <= MAX_REDIRECTS; hop += 1) {
-    await politeDelay(url.host);
+    // Our own politeness wait does not count against the publisher's response time.
+    deadline += await politeDelay(url.host);
     const res = await requestOnce(url, options, deadline);
     if ([301, 302, 303, 307, 308].includes(res.status)) {
       const location = res.headers.location;
