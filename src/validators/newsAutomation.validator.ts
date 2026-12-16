@@ -112,8 +112,16 @@ export const automationSettingsSchema = z
     dailyBudgetUsd: z.coerce.number().min(0).max(10000).optional(),
     monthlyBudgetUsd: z.coerce.number().min(0).max(100000).optional(),
     modelPricing: pricing.optional(),
-    /** Accepted only as true: generated news always needs manual approval. */
+    /** Accepted only as true: sensitive / unverified news always needs manual approval. */
     manualApprovalRequired: z.literal(true).optional(),
+    autoPublishEnabled: z.boolean().optional(),
+    autoPublishManualApproval: z.boolean().optional(),
+    autoPublishCategories: z.array(objectId).max(200).optional(),
+    maxAutoPublishPerDay: z.coerce.number().int().min(0).max(100).optional(),
+    autoPublishMinSources: z.coerce.number().int().min(1).max(5).optional(),
+    autoPublishAllowSingleOfficial: z.boolean().optional(),
+    autoPublishMinClaims: z.coerce.number().int().min(1).max(10).optional(),
+    autoPublishEnglish: z.boolean().optional(),
     relatedThreshold: z.coerce.number().min(0.3).max(0.95).optional(),
     duplicateWindowHours: z.coerce.number().int().min(6).max(336).optional(),
   })
@@ -124,7 +132,8 @@ export const itemListQuery = z.object({
   source: objectId.optional(),
   q: optionalTrimmed(100),
   topic: z.enum(NEWS_TOPICS).optional(),
-  sensitivity: z.enum(['politics', 'elections', 'crime', 'communal', 'health', 'finance', 'allegations', 'any']).optional(),
+  sensitivity: z.enum(['politics', 'elections', 'crime', 'communal', 'health', 'finance', 'allegations', 'national_security', 'disaster', 'legal', 'viral_claim', 'any']).optional(),
+  autoPublish: z.enum(['published', 'ready', 'off', 'held', 'quality_rejected']).optional(),
   rights: z.enum(SOURCE_RIGHTS).optional(),
   language: z.enum(['hi', 'en']).optional(),
   verification: z.enum(['not_checked', 'partially_verified', 'verified', 'conflicting', 'needs_review']).optional(),

@@ -53,8 +53,32 @@ const automationSettingsSchema = new Schema(
     monthlyBudgetUsd: { type: Number, min: 0, max: 100000, default: 30 },
     modelPricing: { type: [modelPriceSchema], default: [] },
 
-    /** Always true: generated news is never published without a human. Stored so the UI can show it. */
+    /**
+     * Always true: sensitive, conflicting or insufficiently sourced stories always need a human editor,
+     * whatever the auto-publishing settings say. Stored so the UI can show it; cannot be changed.
+     */
     manualApprovalRequired: { type: Boolean, default: true, immutable: true },
+
+    /* --- Automatic website publishing of ordinary, low-risk stories (all additive; OFF by default) --- */
+    /** Master switch for automatic publishing. When off, drafts are still evaluated ("dry run") but never published. */
+    autoPublishEnabled: { type: Boolean, default: false },
+    /**
+     * Manual Approval Mode for eligible ordinary news. ON (default): an article that passes every check is
+     * only marked "ready to publish" and an editor publishes it. OFF: it is published automatically.
+     */
+    autoPublishManualApproval: { type: Boolean, default: true },
+    /** Categories whose stories may be published automatically. Empty = none (nothing is auto-published). */
+    autoPublishCategories: [{ type: Schema.Types.ObjectId, ref: 'Category' }],
+    /** Hard cap on automatically published articles per IST day. */
+    maxAutoPublishPerDay: { type: Number, min: 0, max: 100, default: 5 },
+    /** Minimum distinct rights-cleared sources (licensed / official) behind the story. */
+    autoPublishMinSources: { type: Number, min: 1, max: 5, default: 2 },
+    /** When true, a single official source (government / official release) satisfies the source requirement. */
+    autoPublishAllowSingleOfficial: { type: Boolean, default: true },
+    /** Minimum number of factual claims that the automated check matched to the cited sources. */
+    autoPublishMinClaims: { type: Number, min: 1, max: 10, default: 2 },
+    /** Also show the English version publicly when the article is auto-published (it is otherwise an unreviewed AI draft). */
+    autoPublishEnglish: { type: Boolean, default: false },
 
     /** Headline similarity (0–1) at which a new item joins an existing story cluster as a duplicate. */
     relatedThreshold: { type: Number, min: 0.3, max: 0.95, default: 0.55 },
@@ -113,6 +137,11 @@ const automationRunLogSchema = new Schema(
     autoQueued: { type: Number, default: 0 },
     drafts: { type: Number, default: 0 },
     failures: { type: Number, default: 0 },
+    /* Auto-publishing decisions taken in this cycle. */
+    autoPublished: { type: Number, default: 0 },
+    readyForApproval: { type: Number, default: 0 },
+    heldForReview: { type: Number, default: 0 },
+    qualityRejected: { type: Number, default: 0 },
     note: { type: String, default: '' },
     error: { type: String, default: '' },
   },

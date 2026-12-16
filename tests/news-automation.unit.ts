@@ -129,6 +129,17 @@ async function main() {
 
   /* ---------- Phase 2: sensitivity, classification, fact check ---------- */
   check('elections flagged', detectSensitivity('विधानसभा उपचुनाव में मतदान आज').includes('elections'));
+  // Auto-publishing: every category the newsroom treats as "always human review"
+  check('national security flagged', detectSensitivity('सीमा पर घुसपैठ की कोशिश नाकाम').includes('national_security') && detectSensitivity('Army foils infiltration bid').includes('national_security'));
+  check('deaths / disasters flagged', detectSensitivity('सड़क हादसे में दो की मौत').includes('disaster') && detectSensitivity('Flood alert issued after heavy rain').includes('disaster'));
+  check('legal accusations flagged', detectSensitivity('अदालत ने जमानत याचिका पर सुनवाई टाली').includes('legal') && detectSensitivity('Court hearing on defamation case').includes('legal'));
+  check('viral / unverified claims flagged', detectSensitivity('सोशल मीडिया पर वायरल दावा').includes('viral_claim') && detectSensitivity('Viral video claim is misleading').includes('viral_claim'));
+  check('medical advice flagged as health', detectSensitivity('डॉक्टर ने बताए लक्षण और उपचार').includes('health'));
+  check('investment claims flagged as finance', detectSensitivity('इस शेयर में निवेश से दोगुना रिटर्न').includes('finance'));
+  check('an ordinary civic story is not sensitive', detectSensitivity('भोपाल में 15 जनवरी से खुलेगा 300 सीटों का नया वाचनालय').length === 0, detectSensitivity('भोपाल में 15 जनवरी से खुलेगा 300 सीटों का नया वाचनालय'));
+  const { sharedRun } = await import('../src/services/newsAutomation/autoPublish');
+  check('copy check: 8 words copied from a source are detected', sharedRun('नगर निगम ने बताया कि भोपाल के सभी 85 वार्डों में सफाई होगी', ['सूचना: नगर निगम ने बताया कि भोपाल के सभी 85 वार्डों में अभियान']) !== '');
+  check('copy check: rephrased text passes', sharedRun('भोपाल के 85 वार्डों में दो सप्ताह तक सफाई अभियान चलेगा', ['नगर निगम ने बताया कि भोपाल के सभी 85 वार्डों में सफाई पखवाड़ा 14 दिन तक चलाया जाएगा']) === '');
   check('allegations flagged', detectSensitivity('Minister accused of bribery in contract').includes('allegations'));
   check('religion flagged as communal', detectSensitivity('गुरुद्वारा परिसर में विवाद').includes('communal'));
   check('neutral story not flagged', detectSensitivity('नई ट्रेन का समय बदला').length === 0);

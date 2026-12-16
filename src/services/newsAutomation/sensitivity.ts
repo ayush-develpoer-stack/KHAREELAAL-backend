@@ -2,10 +2,23 @@ import { extractNumbers } from './dedupe';
 import type { VerificationStatus } from '../../models';
 
 /**
- * Topics that always need a human to verify facts before publication. Detection is a keyword
- * pre-screen (plus the AI's own classification at draft time); it can over-flag, never "clear" a story.
+ * Topics that always need a human to verify facts before publication, and that are NEVER published
+ * automatically (whatever the settings say). Detection is a keyword pre-screen (plus the AI's own
+ * classification at draft time); it can over-flag, never "clear" a story.
  */
-export const SENSITIVE_TOPICS = ['politics', 'elections', 'crime', 'communal', 'health', 'finance', 'allegations'] as const;
+export const SENSITIVE_TOPICS = [
+  'politics',
+  'elections',
+  'crime',
+  'communal',
+  'health',
+  'finance',
+  'allegations',
+  'national_security',
+  'disaster',
+  'legal',
+  'viral_claim',
+] as const;
 export type SensitiveTopic = (typeof SENSITIVE_TOPICS)[number];
 
 const KEYWORDS: Record<SensitiveTopic, { hi: string[]; en: string[] }> = {
@@ -30,12 +43,28 @@ const KEYWORDS: Record<SensitiveTopic, { hi: string[]; en: string[] }> = {
     en: ['communal', 'riot', 'temple', 'mosque', 'church', 'gurdwara', 'hindu', 'muslim', 'christian', 'sikh', 'religious', 'religion', 'caste', 'dalit', 'conversion', 'blasphemy'],
   },
   health: {
-    hi: ['अस्पताल', 'बीमारी', 'वायरस', 'टीका', 'वैक्सीन', 'दवा', 'संक्रमण', 'महामारी', 'मौत', 'इलाज'],
-    en: ['hospital', 'disease', 'virus', 'vaccine', 'medicine', 'infection', 'outbreak', 'pandemic', 'death', 'treatment', 'covid'],
+    hi: ['अस्पताल', 'बीमारी', 'वायरस', 'टीका', 'वैक्सीन', 'दवा', 'संक्रमण', 'महामारी', 'मौत', 'इलाज', 'डॉक्टर', 'उपचार', 'लक्षण', 'स्वास्थ्य'],
+    en: ['hospital', 'disease', 'virus', 'vaccine', 'medicine', 'infection', 'outbreak', 'pandemic', 'death', 'treatment', 'covid', 'doctor', 'doctors', 'symptom', 'symptoms', 'cure', 'medical', 'diet'],
   },
   finance: {
     hi: ['शेयर', 'सेंसेक्स', 'निफ्टी', 'आरबीआई', 'बैंक', 'ब्याज', 'निवेश', 'कर्ज', 'जीएसटी', 'बजट', 'महंगाई', 'म्यूचुअल फंड', 'बीमा'],
-    en: ['stock', 'stocks', 'sensex', 'nifty', 'rbi', 'bank', 'interest rate', 'investment', 'invest', 'loan', 'gst', 'budget', 'inflation', 'crypto', 'ipo', 'mutual fund', 'insurance'],
+    en: ['stock', 'stocks', 'sensex', 'nifty', 'rbi', 'bank', 'interest rate', 'investment', 'invest', 'loan', 'gst', 'budget', 'inflation', 'crypto', 'ipo', 'mutual fund', 'insurance', 'returns', 'trading', 'shares'],
+  },
+  national_security: {
+    hi: ['सेना', 'आतंक', 'घुसपैठ', 'रक्षा मंत्रालय', 'सुरक्षा बल', 'जवान', 'नक्सल', 'माओवादी', 'मिसाइल', 'खुफिया', 'सीमा पर', 'राष्ट्रीय सुरक्षा', 'सैन्य'],
+    en: ['army', 'military', 'terror', 'terrorist', 'terrorism', 'border', 'infiltration', 'defence', 'defense', 'national security', 'militant', 'militants', 'naxal', 'maoist', 'missile', 'intelligence agency', 'soldier', 'soldiers', 'armed forces'],
+  },
+  disaster: {
+    hi: ['मौत', 'मृत्यु', 'मृतक', 'निधन', 'शव', 'हादसा', 'हादसे', 'दुर्घटना', 'आपदा', 'बाढ़', 'भूकंप', 'आग लग', 'आगजनी', 'विस्फोट', 'धमाका', 'चक्रवात', 'भूस्खलन', 'आपातकाल', 'बचाव अभियान', 'घायल', 'जान गई', 'लापता'],
+    en: ['death', 'deaths', 'died', 'dies', 'dead', 'killed', 'accident', 'crash', 'disaster', 'flood', 'floods', 'earthquake', 'fire', 'explosion', 'blast', 'cyclone', 'landslide', 'emergency', 'rescue', 'injured', 'casualties', 'tragedy', 'missing'],
+  },
+  legal: {
+    hi: ['अदालत', 'कोर्ट', 'न्यायालय', 'मुकदमा', 'याचिका', 'सुनवाई', 'जमानत', 'सजा', 'अवमानना', 'केस दर्ज', 'मामला दर्ज', 'कानूनी नोटिस', 'मानहानि'],
+    en: ['court', 'lawsuit', 'petition', 'hearing', 'bail', 'convicted', 'sentenced', 'verdict', 'charged', 'indicted', 'sued', 'defamation', 'legal notice', 'case registered'],
+  },
+  viral_claim: {
+    hi: ['वायरल', 'फर्जी', 'अफवाह', 'दावा किया जा रहा', 'फैक्ट चेक', 'भ्रामक', 'सोशल मीडिया पर दावा'],
+    en: ['viral', 'fake news', 'rumour', 'rumor', 'rumours', 'misleading', 'fact check', 'fact-check', 'hoax', 'deepfake', 'claims on social media', 'unverified'],
   },
 };
 

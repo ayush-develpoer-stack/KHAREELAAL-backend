@@ -292,7 +292,7 @@ export async function listAdminArticles(query: AdminListQuery, actor: WorkflowAc
   const sort = sortMap[query.sort || 'updated'];
   const [items, total] = await Promise.all([
     ArticleModel.find(filter)
-      .select(`${CARD_FIELDS} status scheduledAt aiGenerated ai.approvedAt createdAt updatedAt createdBy uniqueViews lastViewedAt workflow.submittedAt workflow.feedback isTestData`)
+      .select(`${CARD_FIELDS} status scheduledAt aiGenerated ai.approvedAt createdAt updatedAt createdBy uniqueViews lastViewedAt workflow.submittedAt workflow.feedback isTestData sourceReferences`)
       .populate({ path: 'createdBy', select: 'name' })
       .sort(sort as any)
       .skip((page - 1) * limit)

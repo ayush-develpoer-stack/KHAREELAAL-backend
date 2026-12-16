@@ -20,6 +20,8 @@ export const HISTORY_ACTIONS = [
   'translation_reviewed',
   'ai_generated',
   'assigned',
+  'auto_publish_checked',
+  'auto_published',
 ] as const;
 export type HistoryAction = (typeof HISTORY_ACTIONS)[number];
 

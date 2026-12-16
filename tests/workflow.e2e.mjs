@@ -16,6 +16,15 @@ const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/
 let passed = 0;
 let failed = 0;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// Polls until fn() is truthy (max 20 s); the following check reports the state if it never is.
+const pollUntil = async (fn, timeoutMs = 20_000, everyMs = 250) => {
+  const until = Date.now() + timeoutMs;
+  while (Date.now() < until) {
+    if (await fn()) return true;
+    await sleep(everyMs);
+  }
+  return false;
+};
 
 function check(name, condition, info) {
   if (condition) {
@@ -284,7 +293,9 @@ async function main() {
   const s2 = await anon.call('POST', '/api/submissions', { form: form({ ...base, headline: `RISKY नेता पर गंभीर आरोप ${u}`, description: 'RISKY स्थानीय नेता ने करोड़ों का घोटाला किया है, सब जानते हैं। इसका कोई दस्तावेज़ नहीं है पर यह सच है, तुरंत छापें।' }) });
   check('second submission accepted', s2.status === 201, s2.json);
 
-  await sleep(1500);
+  // Wait for AI screening of both submissions (asynchronous) instead of a fixed delay.
+  const screened = async (code, token) => (await anon.call('GET', `/api/submissions/track?code=${code}&token=${token}`)).json?.data?.status !== 'ai_pending';
+  await pollUntil(async () => (await screened(s1.json.data.trackingCode, s1.json.data.trackingToken)) && (await screened(s2.json.data.trackingCode, s2.json.data.trackingToken)));
   const wrongToken = await anon.call('GET', `/api/submissions/track?code=${s1.json.data.trackingCode}&token=${'x'.repeat(32)}`);
   check('tracking with wrong token → 404', wrongToken.status === 404, wrongToken.status);
   const tracked = await anon.call('GET', `/api/submissions/track?code=${s1.json.data.trackingCode}&token=${s1.json.data.trackingToken}`);
@@ -317,7 +328,7 @@ async function main() {
     body: { code: s1.json.data.trackingCode, token: s1.json.data.trackingToken, description: 'हमारी कॉलोनी में पिछले पाँच दिनों से पानी नहीं आ रहा है। 10 तारीख को नगर निगम में लिखित शिकायत दी गई थी, जिसकी रसीद मेरे पास है।', links: [] },
   });
   check('reader resubmits corrections', resubmit.status === 200 && resubmit.json?.data?.status === 'ai_pending', resubmit.json);
-  await sleep(1500);
+  await pollUntil(() => screened(s1.json.data.trackingCode, s1.json.data.trackingToken));
   const approveSub = await admin.call('POST', `/api/submissions/${sub1._id}/approve`, { body: { note: 'जाँचा गया' } });
   check('admin approves submission after re-screening', approveSub.json?.data?.status === 'approved', approveSub.json);
   const convert = await admin.call('POST', `/api/submissions/${sub1._id}/convert`, { body: {} });
@@ -401,7 +412,7 @@ async function main() {
   check('campaign sending started', send.json?.data?.status === 'sending', send.json);
   const sendAgain = await admin.call('POST', `/api/newsletter/campaigns/${camp.json.data._id}/send`, { body: {} });
   check('cannot send the same campaign twice (409)', sendAgain.status === 409, sendAgain.json);
-  await sleep(1500);
+  await pollUntil(async () => (await admin.call('GET', `/api/newsletter/campaigns/${camp.json.data._id}`)).json?.data?.status === 'sent');
   const sent = await admin.call('GET', `/api/newsletter/campaigns/${camp.json.data._id}`);
   check('campaign delivered with stats', sent.json?.data?.status === 'sent' && sent.json.data.stats.accepted >= 1, sent.json?.data);
   const delivered = (await emails()).filter((m) => m.to?.[0] === subEmail && m.subject === `आज की खबरें ${u}`).at(-1);

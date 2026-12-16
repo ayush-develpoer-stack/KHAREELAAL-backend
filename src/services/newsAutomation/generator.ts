@@ -18,6 +18,7 @@ import { createArticle, updateArticle } from '../article.service';
 import { recordHistory, type WorkflowActor } from '../publish.service';
 import { generateJson, resolveProviderModel } from './aiProviders';
 import { raiseAlert } from './alerts';
+import { autoPublishAfterDraft, type AutoPublishDecision } from './autoPublish';
 import { checkClaims, type MaterialSource } from './factCheck';
 import { suggestInternalLinks } from './internalLinks';
 import { activeCategories } from './topics';
@@ -27,7 +28,8 @@ import { estimateCost, getAutomationSettings, priceFor, reserveGeneration } from
 
 /**
  * Turns a collected story (cluster) into an editorial draft in the EXISTING Article model:
- * status "draft", aiGenerated, English version as an unreviewed "ai_draft". Nothing is ever published here.
+ * status "draft", aiGenerated, English version as an unreviewed "ai_draft". Generation itself never
+ * publishes; afterwards autoPublish.ts decides (conservatively) whether an ordinary story may go live.
  */
 
 const MAX_OUTPUT_TOKENS = 8000;
@@ -45,7 +47,7 @@ export const SYSTEM_ACTOR: WorkflowActor = { id: undefined as unknown as string,
 export const DRAFT_MARKER = 'KHAREELAAL_NEWS_AUTOMATION_DRAFT';
 
 const SYSTEM_PROMPT = `${DRAFT_MARKER}
-You are a senior desk editor at KHAREELAAL (खबरीलाल), a Hindi-first Indian news site. You prepare a DRAFT that a human editor will check before anything is published.
+You are a senior desk editor at KHAREELAAL (खबरीलाल), a Hindi-first Indian news site. You prepare an article that is either checked by a human editor or, for ordinary low-risk news only, published after strict automated checks. Accuracy matters more than completeness.
 
 Non-negotiable rules:
 1. Use ONLY facts present in the numbered SOURCE MATERIAL and EDITOR NOTES. Never add facts from memory.
@@ -59,9 +61,10 @@ Non-negotiable rules:
 9. If the material is too thin for a fair news story (fewer than two concrete, attributable facts), set sufficientInformation to false and keep the draft short with [पुष्टि करें] markers.
 10. Headlines must be accurate and supported by the body: no exaggeration, no question-bait, no claims the sources do not make.
 11. Hindi structure: a strong lead paragraph (who/what/where/when) as the introduction, then short paragraphs; add 1-3 sub-headings only if the story is long enough; end with a brief conclusion or "what next" only when the sources support it. Never open with stock phrases such as "आपको बता दें", "गौरतलब है", "जानकारी के मुताबिक" or "In today's fast-paced world".
-12. List every important factual claim (names, designations, numbers, dates, places, official statements, allegations) in "claims" with the numbers of the sources that support it.
-13. Never describe, choose or invent images. Only suggest alt text and a caption for an image the newsroom will supply.
-14. Reply with one valid JSON object only. No markdown fences.`;
+12. Sensitivity: list EVERY sensitive topic that applies (politics/elections, crime, allegations, health or medical advice, finance or investment claims, communal/religious, national security, deaths/disasters/emergencies (disaster), court cases or legal accusations (legal), unverified viral claims (viral_claim)). When unsure, include it.
+13. List every important factual claim (names, designations, numbers, dates, places, official statements, allegations) in "claims" with the numbers of the sources that support it.
+14. Never describe, choose or invent images. Only suggest alt text and a caption for an image the newsroom will supply.
+15. Reply with one valid JSON object only. No markdown fences.`;
 
 const OUTPUT_SHAPE = `{
   "hi": {
@@ -82,7 +85,7 @@ const OUTPUT_SHAPE = `{
   "focusKeyword": "मुख्य कीवर्ड",
   "slug": "english-lowercase-hyphenated-slug",
   "tags": ["4-8 tags"],
-  "sensitivity": ["any of: politics, elections, crime, communal, health, finance, allegations"],
+  "sensitivity": ["every one that applies, of: politics, elections, crime, communal, health, finance, allegations, national_security, disaster, legal, viral_claim"],
   "image": { "alt": "हिंदी alt text for a suitable newsroom image", "caption": "हिंदी कैप्शन (no facts beyond the article)", "brief": "what kind of image would fit, e.g. 'file photo of the district collectorate'" },
   "sufficientInformation": true,
   "claims": [{ "text": "key factual claim in the draft", "type": "confirmed | official_claim | allegation", "sources": [1] }],
@@ -126,7 +129,7 @@ const outputSchema = z.object({
   focusKeyword: str(100),
   slug: str(120),
   tags: strList(8, 60),
-  sensitivity: strList(5, 20),
+  sensitivity: strList(11, 20),
   sufficientInformation: z.preprocess((v) => v !== false && v !== 'false', z.boolean()),
   claims: z.preprocess(
     (v) => (Array.isArray(v) ? v.slice(0, 30) : []),
@@ -198,8 +201,21 @@ function plainBlocksText(b: { text?: string; items?: string[] }[]) {
   return b.map((x) => x.text || (x.items || []).join(' ')).join('\n');
 }
 
-/** Processes one claimed item end-to-end. Never throws: the outcome is written to the item. */
-export async function processClaimedItem(item: NewsItemDocument): Promise<'generated' | 'needs_research' | 'failed' | 'requeued' | 'skipped'> {
+export type GenerationOutcome = 'generated' | 'needs_research' | 'failed' | 'requeued' | 'skipped';
+
+/**
+ * Processes one claimed item end-to-end, then (for a complete draft) runs the automatic-publishing
+ * evaluation. Never throws: the outcome is written to the item and the article.
+ */
+export async function processClaimedItem(item: NewsItemDocument): Promise<{ outcome: GenerationOutcome; autoPublish: AutoPublishDecision | null }> {
+  const outcome = await generateClaimedItem(item);
+  if (outcome !== 'generated') return { outcome, autoPublish: null };
+  const fresh = await NewsItemModel.findById(item._id).select('article').lean();
+  const autoPublish = fresh?.article ? await autoPublishAfterDraft(String(fresh.article)) : null;
+  return { outcome, autoPublish };
+}
+
+async function generateClaimedItem(item: NewsItemDocument): Promise<GenerationOutcome> {
   const settings = await getAutomationSettings();
   if (!settings.aiGenerationEnabled) {
     await finish(item, { status: 'queued', nextAttemptAt: new Date(Date.now() + 15 * 60_000), lastError: 'AI generation is switched off in AI News Automation settings', attempts: Math.max(0, item.attempts - 1) });

@@ -10,6 +10,8 @@ import { queueItem } from '../services/newsAutomation/generator';
 import { dashboardStats, getItemDetail, listItems, listLogs, queueCounts } from '../services/newsAutomation/queries';
 import { assertSafeUrl, FetchError } from '../services/newsAutomation/safeFetch';
 import { getAutomationSettings, usageSnapshot } from '../services/newsAutomation/settings';
+import { autoPublishedToday } from '../services/newsAutomation/autoPublish';
+import { hasPermission } from '../services/rbac.service';
 import { getWorkerStatus, triggerCycle, triggerQueueSoon } from '../services/newsAutomation/worker';
 import { triggerSocialSoon } from '../services/social/social.service';
 import { FeedParseError } from '../services/newsAutomation/feedParser';
@@ -55,6 +57,11 @@ export async function overview(_req: Request, res: Response) {
       aiProvider: settings.aiProvider,
       aiModel: settings.aiModel,
       manualApprovalRequired: true,
+      autoPublishEnabled: settings.autoPublishEnabled,
+      autoPublishManualApproval: settings.autoPublishManualApproval,
+      autoPublishCategories: (settings.autoPublishCategories || []).length,
+      maxAutoPublishPerDay: settings.maxAutoPublishPerDay,
+      autoPublishedToday: await autoPublishedToday(),
     },
   });
 }
@@ -239,6 +246,10 @@ export async function updateSettings(req: Request, res: Response) {
   const settings = await getAutomationSettings();
   const body = { ...req.body };
   delete body.manualApprovalRequired; // immutable: always true
+  // Auto-publishing settings decide what goes live without a human: they also need the publish permission.
+  if (Object.keys(body).some((k) => k.startsWith('autoPublish') || k === 'maxAutoPublishPerDay') && !hasPermission(req.user!.permissions, 'articles.publish')) {
+    throw ApiError.forbidden('Changing automatic publishing needs the "Publish" permission.');
+  }
   if (body.paused !== undefined && body.paused !== settings.paused) {
     body.pausedAt = body.paused ? new Date() : null;
     body.pausedBy = body.paused ? req.user!.id : null;
@@ -252,7 +263,8 @@ export async function updateSettings(req: Request, res: Response) {
   }
   settings.set({ ...body, updatedBy: req.user!.id });
   await settings.save();
-  await recordAudit(req, 'news_automation.settings', 'AutomationSettings', String(settings._id), { fields: Object.keys(body) });
+  const autoPublishChange = Object.fromEntries(Object.entries(body).filter(([k]) => k.startsWith('autoPublish') || k === 'maxAutoPublishPerDay'));
+  await recordAudit(req, 'news_automation.settings', 'AutomationSettings', String(settings._id), { fields: Object.keys(body), ...(Object.keys(autoPublishChange).length ? { autoPublish: autoPublishChange } : {}) });
   sendSuccess(res, { settings, providers: listProviders(), usage: await usageSnapshot(settings) });
 }
 

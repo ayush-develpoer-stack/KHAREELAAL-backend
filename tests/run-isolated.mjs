@@ -25,7 +25,113 @@ function json(res, status, body) {
   res.writeHead(status, { 'Content-Type': 'application/json' });
   res.end(JSON.stringify(body));
 }
+/* ---------- auto-publishing scenarios (tests/auto-publish.e2e.mjs) ---------- */
+const AUTOPUB_FILLER = [
+  'आयोजन से जुड़ी विस्तृत जानकारी आयोजकों की ओर से जारी सूचना में दी गई है और आगे की सूचना समय-समय पर साझा की जाएगी।',
+  'स्थानीय निवासियों से कहा गया है कि वे कार्यक्रम से संबंधित ताज़ा जानकारी के लिए आधिकारिक सूचनाओं पर ही भरोसा करें।',
+  'आयोजकों का कहना है कि व्यवस्था को सुचारु रखने के लिए स्वयंसेवकों की टीमें अलग-अलग स्थानों पर मौजूद रहेंगी।',
+  'शहर के कई शैक्षणिक संस्थानों और सामाजिक संगठनों ने भी इस पहल में भाग लेने की इच्छा जताई है।',
+  'नागरिकों से अपील की गई है कि वे आयोजन स्थल पर साफ-सफाई बनाए रखें और निर्धारित नियमों का पालन करें।',
+  'इस तरह की पहल शहर में सामुदायिक भागीदारी को बढ़ावा देती है और लोगों को एक साथ आने का अवसर देती है।',
+  'आयोजन से जुड़े आगे के कार्यक्रमों की घोषणा संबंधित विभाग की ओर से अलग से की जाएगी।',
+  'खबरीलाल इस विषय पर आधिकारिक जानकारी आने पर इस खबर को अपडेट करेगा।',
+];
+const AUTOPUB_TOPICS = {
+  book: {
+    headline: 'भोपाल पुस्तक मेला 12 दिसंबर से, 150 प्रकाशक होंगे शामिल',
+    paras: ['जिला प्रशासन की जानकारी के मुताबिक, भोपाल में इस बार का पुस्तक मेला 12 दिसंबर को शुरू होकर 20 दिसंबर तक चलेगा।', 'मेले में कुल 150 प्रकाशकों के स्टॉल लगाए जाने की बात कही गई है।'],
+    claims: [{ text: 'भोपाल में पुस्तक मेला 12 दिसंबर से 20 दिसंबर तक', type: 'official_claim', sources: [1] }, { text: '150 प्रकाशक हिस्सा लेंगे', type: 'official_claim', sources: [1] }],
+    en: 'Bhopal book fair to open on December 12 with 150 publishers',
+    slug: 'bhopal-book-fair-december',
+  },
+  tree: {
+    headline: 'भोपाल के 40 उद्यानों में लगेंगे 5000 पौधे, सात दिन चलेगा अभियान',
+    paras: ['नगर निगम की ओर से दी गई जानकारी के अनुसार शहर के 40 उद्यानों को इस हरियाली अभियान में शामिल किया गया है।', 'अभियान के दौरान कुल 5000 पौधे रोपे जाएँगे और यह 7 दिनों तक जारी रहेगा।'],
+    claims: [{ text: '40 उद्यानों में 5000 पौधे', type: 'official_claim', sources: [1] }, { text: 'अभियान 7 दिन चलेगा', type: 'official_claim', sources: [1] }],
+    en: 'Five thousand saplings for 40 Bhopal gardens in week-long drive',
+    slug: 'bhopal-gardens-sapling-drive',
+  },
+  library: {
+    headline: 'भोपाल में 15 जनवरी से खुलेगा 300 सीटों का नया वाचनालय',
+    paras: ['नगर निगम ने जानकारी दी है कि शहर का नया वाचनालय 15 जनवरी से पाठकों के लिए खोला जाएगा।', 'इस वाचनालय में एक साथ 300 पाठकों के बैठने की व्यवस्था होगी।'],
+    claims: [{ text: '300 सीटों वाला वाचनालय', type: 'official_claim', sources: [1] }, { text: 'वाचनालय 15 जनवरी से खुलेगा', type: 'official_claim', sources: [1] }],
+    en: 'New 300-seat reading room in Bhopal opens on January 15',
+    slug: 'bhopal-new-reading-room',
+  },
+  sports: {
+    headline: 'भोपाल में 25 विद्यालयों के खिलाड़ी तीन दिन दिखाएँगे दमखम',
+    paras: ['जिला खेल अधिकारी के मुताबिक शहर के 25 विद्यालयों की टीमें इन स्पर्धाओं में उतरेंगी।', 'प्रतियोगिताएँ कुल 3 दिन तक आयोजित की जाएँगी।'],
+    claims: [{ text: '25 विद्यालयों की स्पर्धाएँ', type: 'official_claim', sources: [1] }, { text: 'स्पर्धाएँ 3 दिन चलेंगी', type: 'official_claim', sources: [1] }],
+    en: 'Students from 25 Bhopal schools to compete over three days',
+    slug: 'bhopal-schools-sports-week',
+  },
+  museum: {
+    headline: 'भोपाल के राज्य संग्रहालय में 1 फरवरी से 8 नई दीर्घाएँ',
+    paras: ['संग्रहालय प्रबंधन ने बताया है कि आगंतुक 1 फरवरी से नई दीर्घाएँ देख सकेंगे।', 'संग्रहालय में कुल 8 नई दीर्घाएँ जोड़ी गई हैं।'],
+    claims: [{ text: '8 नई दीर्घाएँ', type: 'official_claim', sources: [1] }, { text: '1 फरवरी से खुलेंगी', type: 'official_claim', sources: [1] }],
+    en: 'Eight new galleries at Bhopal state museum from February 1',
+    slug: 'bhopal-museum-new-galleries',
+  },
+  crime: {
+    headline: 'भोपाल: वाहन चोरी के मामले में तीन लोग गिरफ्तार',
+    paras: ['पुलिस के मुताबिक वाहन चोरी के एक मामले में 3 लोगों को पकड़ा गया है।', 'आगे की जानकारी पुलिस की ओर से दी जाएगी।'],
+    claims: [{ text: 'वाहन चोरी के मामले में 3 लोग गिरफ्तार', type: 'official_claim', sources: [1] }, { text: 'भोपाल में कार्रवाई', type: 'official_claim', sources: [1] }],
+    en: 'Three held in Bhopal vehicle theft case',
+    slug: 'bhopal-vehicle-theft-arrests',
+  },
+  clean: {
+    headline: 'भोपाल के 85 वार्डों में 14 दिन का सफाई पखवाड़ा',
+    paras: ['नगर निगम ने बताया कि भोपाल के सभी 85 वार्डों में सफाई पखवाड़ा 14 दिन तक चलाया जाएगा।', 'हर वार्ड में अलग टीम तैनात रहेगी।'],
+    claims: [{ text: '85 वार्डों में सफाई पखवाड़ा', type: 'official_claim', sources: [1] }, { text: 'पखवाड़ा 14 दिन चलेगा', type: 'official_claim', sources: [1] }],
+    en: 'Fortnight-long cleanliness drive across 85 Bhopal wards',
+    slug: 'bhopal-ward-cleanliness-drive',
+  },
+  art: {
+    headline: 'भोपाल में दस दिन चलेगी कला प्रदर्शनी',
+    paras: ['संस्कृति विभाग की जानकारी के अनुसार कला प्रदर्शनी 10 दिन तक खुली रहेगी।', 'प्रदर्शनी में 200 कलाकारों की कृतियाँ प्रदर्शित होंगी।'],
+    claims: [{ text: 'प्रदर्शनी 10 दिन चलेगी', type: 'official_claim', sources: [1] }, { text: '200 कलाकार भाग लेंगे', type: 'confirmed', sources: [1] }],
+    en: 'Ten-day art exhibition in Bhopal',
+    slug: 'bhopal-art-exhibition',
+  },
+};
+function autoPubDraftReply(user, topicKey) {
+  const t = AUTOPUB_TOPICS[topicKey];
+  const bhopal = (user.match(/^([a-f0-9]{24}) \| भोपाल(?: |$)/m) || user.match(/^([a-f0-9]{24}) \|/m) || [])[1] || '';
+  const enBody = [
+    `${t.en}, according to the official information released by the organisers.`,
+    'The organisers said further details will be shared through official notices, and residents have been asked to rely on those notices for updates.',
+    'Volunteer teams will be present at different locations to keep arrangements smooth, and several schools and community groups have shown interest in taking part.',
+    'KHAREELAAL will update this story when more official information becomes available.',
+  ];
+  return {
+    hi: {
+      headline: t.headline,
+      subtitle: 'आधिकारिक जानकारी पर आधारित खबर',
+      summary: `${t.paras[0]} ${t.paras[1]}`.slice(0, 220),
+      body: [...t.paras, ...AUTOPUB_FILLER].map((text) => ({ type: 'paragraph', text })),
+      seoTitle: t.headline.slice(0, 60),
+      seoDescription: `${t.paras[0]}`.slice(0, 160),
+      ogTitle: t.headline.slice(0, 120),
+      ogDescription: t.paras[1],
+    },
+    en: { headline: t.en, subtitle: 'Based on official information', summary: enBody[0], body: enBody.map((text) => ({ type: 'paragraph', text })), seoTitle: t.en.slice(0, 60), seoDescription: enBody[0].slice(0, 160), ogTitle: t.en, ogDescription: enBody[0] },
+    categoryId: bhopal,
+    subcategoryId: '',
+    focusKeyword: t.headline.split(' ').slice(0, 3).join(' '),
+    slug: t.slug,
+    tags: ['भोपाल', 'शहर'],
+    sensitivity: topicKey === 'crime' ? ['crime'] : [],
+    sufficientInformation: true,
+    claims: t.claims,
+    missingInformation: [],
+    verificationNotes: [],
+    image: { alt: 'भोपाल शहर की संपादकीय तस्वीर', caption: 'भोपाल (फाइल फोटो)', brief: 'File photo of the city' },
+  };
+}
+
 function newsDraftReply(user) {
+  const autopub = (user.split('CATEGORIES')[0].match(/AUTOPUB_[A-Z]+_([a-z]+)/) || [])[1];
+  if (autopub && AUTOPUB_TOPICS[autopub]) return autoPubDraftReply(user, autopub);
   const cat = (user.match(/^([a-f0-9]{24}) \|/m) || [])[1] || '';
   // Only the source material counts (the category list contains district names too).
   const thin = /THIN_STORY/.test(user.split('CATEGORIES')[0]);
@@ -90,6 +196,19 @@ function feedRoute(req, res) {
     case '/feeds/third.xml':
       res.writeHead(200, { 'Content-Type': 'application/rss+xml' });
       return res.end(rss([{ t: 'भोपाल: मुख्यमंत्री ने 250 करोड़ की जल परियोजना का शिलान्यास किया', l: `${base}/third/water` }])), true;
+    case '/feeds/autopub.xml':
+      res.writeHead(200, { 'Content-Type': 'application/rss+xml' });
+      return res.end(rss([
+        { t: 'भोपाल में पुस्तक मेले की तैयारी पूरी', l: `${base}/ap/book`, d: 'AUTOPUB_OK_book जिला प्रशासन के अनुसार भोपाल में पुस्तक मेला 12 दिसंबर से 20 दिसंबर तक लगेगा, जिसमें 150 प्रकाशक हिस्सा लेंगे।' },
+        { t: 'उद्यानों में हरियाली अभियान की शुरुआत', l: `${base}/ap/tree`, d: 'AUTOPUB_OK_tree नगर निगम के अनुसार भोपाल के 40 उद्यानों में 5000 पौधे लगाए जाएंगे और यह अभियान 7 दिन चलेगा।' },
+        { t: 'नया वाचनालय पाठकों के लिए तैयार', l: `${base}/ap/library`, d: 'AUTOPUB_OK_library नगर निगम के अनुसार भोपाल में 300 सीटों वाला नया वाचनालय 15 जनवरी से खुलेगा।' },
+        { t: 'विद्यालयी खेल सप्ताह की घोषणा', l: `${base}/ap/sports`, d: 'AUTOPUB_OK_sports जिला खेल अधिकारी के अनुसार भोपाल में 25 विद्यालयों की खेल स्पर्धाएँ 3 दिन चलेंगी।' },
+        { t: 'राज्य संग्रहालय का विस्तार', l: `${base}/ap/museum`, d: 'AUTOPUB_OK_museum संग्रहालय प्रबंधन के अनुसार भोपाल के राज्य संग्रहालय में 8 नई दीर्घाएँ 1 फरवरी से खुलेंगी।' },
+        { t: 'वाहन चोरी के मामले में तीन गिरफ्तार', l: `${base}/ap/crime`, d: 'AUTOPUB_SENS_crime पुलिस के अनुसार भोपाल में वाहन चोरी के मामले में 3 लोगों को गिरफ्तार किया गया।' },
+        { t: 'सफाई पखवाड़े का कार्यक्रम जारी', l: `${base}/ap/clean`, d: 'AUTOPUB_COPY_clean नगर निगम ने बताया कि भोपाल के सभी 85 वार्डों में सफाई पखवाड़ा 14 दिन तक चलाया जाएगा।' },
+        { t: 'कला प्रदर्शनी का आयोजन', l: `${base}/ap/art`, d: 'AUTOPUB_UNSUP_art संस्कृति विभाग के अनुसार भोपाल में कला प्रदर्शनी 10 दिन चलेगी।' },
+        { t: 'डिजिटल पढ़ाई के लिए नई सुविधा', l: `${base}/ap/library-dup`, d: 'AUTOPUB_DUP_library नगर निगम ने कहा कि 300 सीटों की यह सुविधा 15 जनवरी से उपलब्ध होगी।' },
+      ])), true;
     case '/private/feed.xml':
       res.writeHead(200, { 'Content-Type': 'application/rss+xml' });
       return res.end(rss([{ t: 'should never be read', l: `${base}/private/x` }])), true;
@@ -333,12 +452,17 @@ let code = 1;
 try {
   if (!(await waitForHealth(`http://127.0.0.1:${API_PORT}/api/health`))) throw new Error('API did not start');
   const testEnv = { E2E_API_URL: `http://127.0.0.1:${API_PORT}`, E2E_EMAIL: ADMIN_EMAIL, E2E_PASSWORD: ADMIN_PASSWORD, E2E_STUB_URL: `http://127.0.0.1:${STUB_PORT}`, E2E_ORIGIN: 'http://localhost:3001', E2E_MONGO_URI: testMongoUri, E2E_JWT_SECRET: serverEnv.JWT_SECRET };
-  const a = await run('node', ['tests/e2e.mjs'], testEnv);
-  const b = await run('node', ['tests/workflow.e2e.mjs'], testEnv);
-  const c = await run('node', ['tests/news-automation.e2e.mjs'], { ...testEnv, E2E_CRON_SECRET: serverEnv.NEWS_AUTOMATION_CRON_SECRET });
-  const d = await run('node', ['tests/social.e2e.mjs'], { ...testEnv, E2E_CRON_SECRET: serverEnv.NEWS_AUTOMATION_CRON_SECRET });
-  code = a || b || c || d;
-  console.log(`\n=== Suites: e2e ${a === 0 ? 'PASSED' : 'FAILED'}, workflow ${b === 0 ? 'PASSED' : 'FAILED'}, news-automation ${c === 0 ? 'PASSED' : 'FAILED'}, social ${d === 0 ? 'PASSED' : 'FAILED'} ===`);
+  // Optional TEST_SUITES=social,auto-publish runs a subset (default: all). Skipped suites count as passed.
+  const only = (process.env.TEST_SUITES || '').split(',').map((x) => x.trim()).filter(Boolean);
+  const want = (name) => !only.length || only.includes(name);
+  const a = want('e2e') ? await run('node', ['tests/e2e.mjs'], testEnv) : 0;
+  const b = want('workflow') ? await run('node', ['tests/workflow.e2e.mjs'], testEnv) : 0;
+  const c = want('news-automation') ? await run('node', ['tests/news-automation.e2e.mjs'], { ...testEnv, E2E_CRON_SECRET: serverEnv.NEWS_AUTOMATION_CRON_SECRET }) : 0;
+  const d = want('social') ? await run('node', ['tests/social.e2e.mjs'], { ...testEnv, E2E_CRON_SECRET: serverEnv.NEWS_AUTOMATION_CRON_SECRET }) : 0;
+  const e = want('auto-publish') ? await run('node', ['tests/auto-publish.e2e.mjs'], testEnv) : 0;
+  if (only.length) console.log(`(subset run: ${only.join(', ')})`);
+  code = a || b || c || d || e;
+  console.log(`\n=== Suites: e2e ${a === 0 ? 'PASSED' : 'FAILED'}, workflow ${b === 0 ? 'PASSED' : 'FAILED'}, news-automation ${c === 0 ? 'PASSED' : 'FAILED'}, social ${d === 0 ? 'PASSED' : 'FAILED'}, auto-publish ${e === 0 ? 'PASSED' : 'FAILED'} ===`);
 } catch (err) {
   console.error(err);
 } finally {

@@ -110,6 +110,22 @@ const aiMetaSchema = new Schema(
     editorVerifiedBy: { type: Schema.Types.ObjectId, ref: 'User' },
     editorVerifiedAt: { type: Date },
     estimatedCostUsd: { type: Number },
+    /** Outcome of the automatic-publishing evaluation (see services/newsAutomation/autoPublish.ts). */
+    autoPublish: { type: new Schema(
+      {
+        /** published | ready (eligible, manual approval mode) | held (needs an editor) | quality_rejected | off (auto-publishing disabled: dry run) */
+        decision: { type: String, trim: true },
+        checkedAt: { type: Date },
+        publishedAt: { type: Date },
+        /** Each check with its result, exactly as evaluated. Machine checks, never a verification of truth. */
+        checks: {
+          type: [new Schema({ key: String, label: String, passed: Boolean, detail: String }, { _id: false })],
+          default: undefined,
+        },
+        reasons: { type: [String], default: undefined },
+      },
+      { _id: false },
+    ), default: undefined },
   },
   { _id: false },
 );

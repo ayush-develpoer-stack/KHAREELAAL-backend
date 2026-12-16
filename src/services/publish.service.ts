@@ -61,7 +61,7 @@ function assertFrom(article: ArticleDocument, allowed: ArticleStatus[], action: 
 
 export const STATUS_LABELS: Record<ArticleStatus, string> = {
   draft: 'Draft',
-  submitted: 'Submitted for review',
+  submitted: 'Pending review',
   under_review: 'Under review',
   changes_requested: 'Changes requested',
   editor_approved: 'Editor approved',

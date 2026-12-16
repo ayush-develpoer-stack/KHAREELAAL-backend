@@ -36,6 +36,8 @@ function queueStages(): PipelineStage[] {
               'ai.provider': 1,
               'ai.model': 1,
               'ai.fallbackUsed': 1,
+              'ai.autoPublish.decision': 1,
+              'ai.autoPublish.reasons': 1,
               'en.status': 1,
               'en.title': 1,
               featuredImage: 1,
@@ -89,6 +91,7 @@ export interface ItemListQuery {
   rights?: string;
   language?: string;
   verification?: string;
+  autoPublish?: string;
   sort?: 'newest' | 'oldest' | 'priority' | 'published' | 'sources';
   page?: number;
   limit?: number;
@@ -136,6 +139,7 @@ export async function listItems(query: ItemListQuery) {
     ...queueStages(),
     ...(query.queue ? [{ $match: { queue: query.queue } }] : []),
     ...(query.verification ? [{ $match: query.verification === 'not_checked' ? { $or: [{ 'art.ai.verificationStatus': { $exists: false } }, { 'art.ai.verificationStatus': 'not_checked' }] } : { 'art.ai.verificationStatus': query.verification } }] : []),
+    ...(query.autoPublish ? [{ $match: { 'art.ai.autoPublish.decision': query.autoPublish } }] : []),
     ...(sortBySources ? clusterSizeStages : []),
     { $sort: SORTS[query.sort || 'priority'] },
     {
@@ -203,7 +207,18 @@ export async function dashboardStats() {
     ArticleModel.countDocuments(automated({ status: 'published' })),
     ArticleModel.countDocuments(automated({ status: 'published', publishedAt: { $gte: today } })),
   ]);
-  return { sourcesTotal, sourcesActive, fetchedToday, newStories, duplicatesToday, draftsToday, draftsTotal, pendingApproval, verified, published, publishedToday };
+  // Auto-publishing (machine decisions, see autoPublish.ts). "Ready"/"held" count articles still in the newsroom.
+  const [autoPublishedToday, autoPublishedTotal, readyToPublish, heldForReview, qualityRejected] = await Promise.all([
+    ArticleModel.countDocuments(automated({ 'ai.autoPublish.decision': 'published', 'ai.autoPublish.publishedAt': { $gte: today } })),
+    ArticleModel.countDocuments(automated({ 'ai.autoPublish.decision': 'published' })),
+    ArticleModel.countDocuments(automated({ 'ai.autoPublish.decision': { $in: ['ready', 'off'] }, status: 'draft' })),
+    ArticleModel.countDocuments(automated({ 'ai.autoPublish.decision': 'held', status: { $in: PENDING_STATUSES } })),
+    ArticleModel.countDocuments(automated({ 'ai.autoPublish.decision': 'quality_rejected', status: { $in: PENDING_STATUSES } })),
+  ]);
+  return {
+    sourcesTotal, sourcesActive, fetchedToday, newStories, duplicatesToday, draftsToday, draftsTotal, pendingApproval, verified, published, publishedToday,
+    autoPublishedToday, autoPublishedTotal, readyToPublish, heldForReview, qualityRejected,
+  };
 }
 
 /** Automation logs: worker runs, source fetches, or AI calls (no prompts, no keys). */

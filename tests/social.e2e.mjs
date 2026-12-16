@@ -222,10 +222,13 @@ async function main() {
   const concurrent = await article('समानांतर');
   await waitFor(async () => (await postsOf(concurrent)).length === 3);
   const cFb = await postFor(concurrent, 'facebook');
-  const before = (await feedPosts()).length;
+  // Count only this article's sends: another queued post may be sent by the worker meanwhile.
+  const feedFor = async (link) => (await feedPosts()).filter((c) => c.params?.link === link).length;
+  const before = await feedFor(cFb.link);
   const [r1, r2] = await Promise.all([call('POST', `${S}/posts/${cFb._id}/publish`, { body: {} }), call('POST', `${S}/posts/${cFb._id}/publish`, { body: {} })]);
   await sleep(500);
-  check('two simultaneous "publish now" clicks send exactly one post', (await feedPosts()).length === before + 1 && [r1, r2].some((r) => r.json?.data?.status === 'published'), [r1.status, r2.status, r1.json?.error, r2.json?.error]);
+  const afterConcurrent = await feedFor(cFb.link);
+  check('two simultaneous "publish now" clicks send exactly one post', afterConcurrent === before + 1 && [r1, r2].some((r) => r.json?.data?.status === 'published'), { statuses: [r1.status, r2.status], postStatus: [r1.json?.data?.status, r2.json?.data?.status], before, after: afterConcurrent, attempts: (await postFor(concurrent, 'facebook'))?.attempts });
 
   /* ---------- failures are independent; retries ---------- */
   console.log('\nFailures and retries');

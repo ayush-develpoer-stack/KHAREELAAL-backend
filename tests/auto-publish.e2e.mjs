@@ -1,0 +1,318 @@
+/**
+ * Automatic AI news publishing + employee approval workflow + social compatibility.
+ * Run through `npm run test:isolated` only (in-memory MongoDB, stub feeds / AI / social APIs).
+ */
+import { MongoClient, ObjectId } from 'mongodb';
+
+const API = (process.env.E2E_API_URL || '').replace(/\/$/, '');
+const STUB = (process.env.E2E_STUB_URL || '').replace(/\/$/, '');
+const ORIGIN = process.env.E2E_ORIGIN || 'http://localhost:3001';
+const SUPER = { email: process.env.E2E_EMAIL, password: process.env.E2E_PASSWORD };
+const MONGO_URI = process.env.E2E_MONGO_URI;
+if (!API || !STUB || !MONGO_URI) {
+  console.error('Run this suite through `npm run test:isolated`.');
+  process.exit(1);
+}
+
+let passed = 0;
+let failed = 0;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+function check(name, condition, info) {
+  if (condition) {
+    passed += 1;
+    console.log(`  ✔ ${name}`);
+  } else {
+    failed += 1;
+    console.log(`  ✘ ${name}`, info !== undefined ? JSON.stringify(info).slice(0, 700) : '');
+  }
+}
+async function waitFor(fn, ms = 30_000, step = 300) {
+  const until = Date.now() + ms;
+  let last;
+  while (Date.now() < until) {
+    last = await fn();
+    if (last) return last;
+    await sleep(step);
+  }
+  return last;
+}
+function client() {
+  const cookies = new Map();
+  async function call(method, url, { body } = {}) {
+    const h = { Origin: ORIGIN, 'X-Client-Lang': 'en' };
+    if (body !== undefined) h['Content-Type'] = 'application/json';
+    if (cookies.size) h.Cookie = [...cookies].map(([k, v]) => `${k}=${v}`).join('; ');
+    if (cookies.get('kl_csrf') && method !== 'GET') h['X-CSRF-Token'] = cookies.get('kl_csrf');
+    const res = await fetch(`${API}${url}`, { method, headers: h, body: body !== undefined ? JSON.stringify(body) : undefined });
+    for (const c of res.headers.getSetCookie?.() || []) {
+      const [pair] = c.split(';');
+      const [k, ...v] = pair.split('=');
+      if (!v.join('=') || /Expires=Thu, 01 Jan 1970/i.test(c)) cookies.delete(k);
+      else cookies.set(k, v.join('='));
+    }
+    const text = await res.text();
+    let json = null;
+    try {
+      json = text ? JSON.parse(text) : null;
+    } catch {
+      /* not json */
+    }
+    return { status: res.status, json };
+  }
+  return { call, login: (email, password) => call('POST', '/api/auth/login', { body: { email, password } }) };
+}
+const doc = (...paragraphs) => ({ type: 'doc', content: paragraphs.map((t) => ({ type: 'paragraph', content: [{ type: 'text', text: t }] })) });
+const BODY = 'भोपाल नगर निगम ने शहर के पार्कों में नई रोशनी व्यवस्था लगाने का काम शुरू किया है। यह काम अगले महीने तक पूरा होने की उम्मीद है।';
+const NA = '/api/news-automation';
+
+async function main() {
+  console.log(`Auto-publish + approval workflow suite against ${API}`);
+  const mongo = new MongoClient(MONGO_URI);
+  await mongo.connect();
+  const db = mongo.db();
+  const u = Date.now().toString(36);
+  const pw = 'AutoPub1pass!';
+
+  const sa = client();
+  check('super admin logs in', (await sa.login(SUPER.email, SUPER.password)).status === 200);
+  const mkUser = async (role, tag) => {
+    const r = await sa.call('POST', '/api/users', { body: { name: `${tag} ${u}`, email: `${tag}.${u}@test.local`, password: pw, role } });
+    return { email: `${tag}.${u}@test.local`, id: r.json?.data?._id, ok: r.status === 201 };
+  };
+  const adminU = await mkUser('admin', 'apadmin');
+  const editorU = await mkUser('editor', 'apeditor');
+  const repU = await mkUser('reporter', 'aprep');
+  check('test users created (admin, editor, reporter)', adminU.ok && editorU.ok && repU.ok);
+  const admin = client();
+  const editor = client();
+  const rep = client();
+  await admin.login(adminU.email, pw);
+  await editor.login(editorU.email, pw);
+  await rep.login(repU.email, pw);
+
+  /* ================= 1. Defaults and settings safety ================= */
+  console.log('\nDefaults and settings safety');
+  const s0 = (await admin.call('GET', `${NA}/settings`)).json?.data?.settings;
+  check(
+    'defaults: auto-publishing OFF, manual approval ON, no categories, sensitive review ON',
+    s0 && s0.autoPublishEnabled === false && s0.autoPublishManualApproval === true && (s0.autoPublishCategories || []).length === 0 && s0.manualApprovalRequired === true && s0.autoPublishEnglish === false,
+    s0,
+  );
+  const lock = await admin.call('PUT', `${NA}/settings`, { body: { manualApprovalRequired: false } });
+  check('sensitive news review cannot be switched off (400)', lock.status === 400, lock.json);
+  const edTry = await editor.call('PUT', `${NA}/settings`, { body: { autoPublishEnabled: true } });
+  check('editor cannot enable auto-publishing (403)', edTry.status === 403, edTry.status);
+  const repTry = await rep.call('PUT', `${NA}/settings`, { body: { autoPublishEnabled: true } });
+  check('reporter cannot enable auto-publishing (403)', repTry.status === 403, repTry.status);
+
+  const cats = (await sa.call('GET', '/api/categories/admin/all')).json?.data || [];
+  const bhopal = cats.find((c) => c.name === 'भोपाल');
+  check('test category (Bhopal) exists', Boolean(bhopal));
+  const base = await admin.call('PUT', `${NA}/settings`, {
+    body: {
+      paused: false,
+      autoFetchEnabled: false,
+      autoGenerateDrafts: false,
+      aiGenerationEnabled: true,
+      aiProvider: 'openrouter',
+      aiModel: 'stub/model',
+      fallbackProvider: '',
+      maxGenerationsPerDay: 500,
+      dailyBudgetUsd: 50,
+      monthlyBudgetUsd: 500,
+      modelPricing: [{ provider: 'openrouter', model: 'stub/model', inputPerMillion: 1, outputPerMillion: 1 }],
+    },
+  });
+  check('admin configures AI drafting', base.status === 200, base.json);
+
+  /* ================= 2. Authorised fetching and duplicates ================= */
+  console.log('\nAuthorised sources and duplicate detection');
+  const src = await admin.call('POST', `${NA}/sources`, {
+    body: { name: `Stub Official ${u}`, type: 'rss', feedUrl: `${STUB}/feeds/autopub.xml`, rightsMode: 'official_public', trustLevel: 'official', priority: 8, defaultCategory: bhopal?._id, enabled: false, attributionName: 'District Office (stub)' },
+  });
+  check('official (authorised) source created', src.status === 201, src.json);
+  const srcId = src.json?.data?._id;
+  const f1 = await admin.call('POST', `${NA}/sources/${srcId}/fetch`);
+  check('fetch: 9 stories collected', f1.json?.data?.itemsNew === 9, f1.json?.data);
+  const items = await db.collection('newsitems').find({ source: new ObjectId(srcId) }).toArray();
+  const byKey = (k) => items.find((i) => i.description.includes(k));
+  check('attribution saved: source name, URL, title, date; no full text', items.every((i) => i.sourceName === 'District Office (stub)' && i.url && i.title && i.sourcePublishedAt && !JSON.stringify(i).includes('PUBLISHER FULL TEXT')));
+  const f2 = await admin.call('POST', `${NA}/sources/${srcId}/fetch`);
+  check('re-fetch: no duplicate stories stored', f2.json?.data?.itemsNew === 0 && (await db.collection('newsitems').countDocuments({ source: new ObjectId(srcId) })) === 9, f2.json?.data);
+  check('crime story flagged sensitive at collection', byKey('AUTOPUB_SENS_crime')?.sensitivity?.includes('crime'), byKey('AUTOPUB_SENS_crime')?.sensitivity);
+
+  async function generate(key) {
+    const item = byKey(key);
+    const r = await admin.call('POST', `${NA}/items/${item._id}/generate`, { body: {} });
+    if (r.status !== 202 && r.status !== 200) return { error: r };
+    const art = await waitFor(async () => {
+      const a = await db.collection('articles').findOne({ 'ai.newsItem': item._id });
+      return a?.ai?.autoPublish?.decision ? a : null;
+    }, 40_000);
+    return { item, art };
+  }
+  const failedChecks = (a) => (a?.ai?.autoPublish?.checks || []).filter((c) => !c.passed).map((c) => c.key);
+
+  /* ================= 3. Auto-publishing disabled = dry run ================= */
+  console.log('\nAuto-publishing switched off');
+  await admin.call('PUT', `${NA}/settings`, { body: { autoPublishCategories: [bhopal._id] } });
+  const book = await generate('AUTOPUB_OK_book');
+  check('AI draft generated: Hindi + English, slug, SEO, focus keyword, tags, sources', book.art && book.art.title && book.art.en?.title && book.art.slug && book.art.seoTitle && book.art.metaDescription && book.art.focusKeyword && book.art.tags?.length && book.art.sourceReferences?.length, book.error?.json || book.art?.ai?.autoPublish);
+  check('ordinary story passes every check but stays a draft (decision "off")', book.art?.status === 'draft' && book.art.ai.autoPublish.decision === 'off' && failedChecks(book.art).length === 0, { status: book.art?.status, ap: book.art?.ai?.autoPublish });
+  check('fact check never says "verified" on its own', book.art?.ai?.verificationStatus === 'partially_verified', book.art?.ai?.verificationStatus);
+
+  /* ================= 4. Evidence requirement and manual approval mode ================= */
+  console.log('\nEvidence requirements and manual approval mode');
+  await admin.call('PUT', `${NA}/settings`, { body: { autoPublishEnabled: true, autoPublishManualApproval: true, autoPublishAllowSingleOfficial: false, autoPublishMinSources: 2 } });
+  const tree = await generate('AUTOPUB_OK_tree');
+  check('one source when two are required → held for an editor', tree.art?.status === 'draft' && tree.art.ai.autoPublish.decision === 'held' && failedChecks(tree.art).includes('source_evidence'), tree.art?.ai?.autoPublish);
+  await admin.call('PUT', `${NA}/settings`, { body: { autoPublishAllowSingleOfficial: true } });
+  const sports = await generate('AUTOPUB_OK_sports');
+  check('manual approval mode ON → eligible article marked "ready", not published', sports.art?.status === 'draft' && sports.art.ai.autoPublish.decision === 'ready', sports.art?.ai?.autoPublish);
+
+  /* ================= 5. Automatic publishing ================= */
+  console.log('\nAutomatic publishing of ordinary news');
+  const socialSet = await sa.call('PATCH', '/api/social/settings', { body: { enabled: true, manualApproval: true, autoPublish: false } });
+  const fb = await db.collection('socialaccounts').findOne({ platform: 'facebook' });
+  if (fb?.connected && !fb.enabled) await sa.call('POST', '/api/social/accounts/facebook/enabled', { body: { enabled: true } });
+  const socialActive = socialSet.status === 200 && Boolean(fb?.connected);
+  await admin.call('PUT', `${NA}/settings`, { body: { autoPublishManualApproval: false, maxAutoPublishPerDay: 5 } });
+  const lib = await generate('AUTOPUB_OK_library');
+  const libArt = lib.art;
+  check('eligible ordinary story published automatically', libArt?.status === 'published' && libArt.publishedAt && libArt.ai.autoPublish.decision === 'published' && libArt.ai.autoPublish.checks.every((c) => c.passed), libArt?.ai?.autoPublish);
+  check('English version stays hidden (unreviewed) unless enabled', libArt?.en?.status === 'ai_draft', libArt?.en?.status);
+  const hist = await db.collection('articlehistories').find({ article: libArt?._id }).toArray();
+  check('audit trail: AI generation, checks and publication recorded', ['ai_generated', 'auto_publish_checked', 'auto_published'].every((a) => hist.some((h) => h.action === a)) && hist.find((h) => h.action === 'auto_published')?.actorName === 'AI News Automation', hist.map((h) => h.action));
+  check('no human recorded as approver of the auto-published article', !libArt?.workflow?.adminApprovedBy && !libArt?.ai?.approvedBy && !libArt?.ai?.editorVerifiedAt);
+  const pub = await client().call('GET', `/api/articles/slug/${libArt?.slug}`);
+  check('live on the public website with source references and AI flag', pub.status === 200 && pub.json?.data?.article?.sourceReferences?.length > 0 && pub.json.data.article.aiGenerated === true && !pub.json.data.article.ai, pub.json?.data?.article && Object.keys(pub.json.data.article));
+  const notif = await admin.call('GET', '/api/notifications');
+  check('admins notified of the automatic publication', notif.json?.data?.items?.some((n) => n.type === 'article.auto_published'), notif.json?.data?.items?.map((n) => n.type));
+
+  /* ================= 6. Sensitive, unsupported, copied and duplicate stories ================= */
+  console.log('\nSafeguards');
+  const crime = await generate('AUTOPUB_SENS_crime');
+  check('sensitive (crime) story held for manual review, not published', crime.art?.status === 'draft' && crime.art.ai.autoPublish.decision === 'held' && failedChecks(crime.art).includes('not_sensitive'), crime.art?.ai?.autoPublish);
+  const art = await generate('AUTOPUB_UNSUP_art');
+  check('claim not found in the sources → held (never auto-published)', art.art?.status === 'draft' && art.art.ai.autoPublish.decision === 'held' && failedChecks(art.art).includes('claims_supported'), art.art?.ai?.autoPublish);
+  const clean = await generate('AUTOPUB_COPY_clean');
+  check('wording copied from a source → rejected by quality checks', clean.art?.status === 'draft' && clean.art.ai.autoPublish.decision === 'quality_rejected' && failedChecks(clean.art).includes('original_wording'), clean.art?.ai?.autoPublish);
+  const dupLib = await generate('AUTOPUB_DUP_library');
+  check('same story as a published article → not published (duplicate)', dupLib.art?.status === 'draft' && dupLib.art.ai.autoPublish.decision === 'quality_rejected' && failedChecks(dupLib.art).includes('no_duplicate'), dupLib.art?.ai?.autoPublish);
+
+  /* ================= 7. Daily cap and pause ================= */
+  console.log('\nDaily cap and pause');
+  await admin.call('PUT', `${NA}/settings`, { body: { maxAutoPublishPerDay: 1 } });
+  const museum = await generate('AUTOPUB_OK_museum');
+  check('daily auto-publishing limit reached → waits for an editor', museum.art?.status === 'draft' && museum.art.ai.autoPublish.decision === 'ready' && museum.art.ai.autoPublish.reasons.some((r) => /daily auto-publishing limit/i.test(r)), museum.art?.ai?.autoPublish);
+  await admin.call('PUT', `${NA}/settings`, { body: { maxAutoPublishPerDay: 5, paused: true } });
+  const before = book.art.ai.autoPublish.checkedAt;
+  const regen = await admin.call('POST', `${NA}/items/${book.item._id}/regenerate`, { body: {} });
+  const book2 = await waitFor(async () => {
+    const a = await db.collection('articles').findOne({ _id: book.art._id });
+    return a?.ai?.autoPublish?.checkedAt && String(a.ai.autoPublish.checkedAt) !== String(before) ? a : null;
+  }, 40_000);
+  check('"Pause all automation" stops automatic publishing', regen.status < 300 && book2?.status === 'draft' && book2.ai.autoPublish.decision === 'off' && book2.ai.autoPublish.reasons.some((r) => /paused/i.test(r)), { regen: regen.status, ap: book2?.ai?.autoPublish });
+  await admin.call('PUT', `${NA}/settings`, { body: { paused: false } });
+
+  /* ================= 8. Logs, stats and audit ================= */
+  console.log('\nLogs and audit');
+  const t0 = new Date();
+  const queuedAgain = await db.collection('newsitems').updateOne({ _id: crime.item._id }, { $set: { status: 'queued', attempts: 0 }, $unset: { nextAttemptAt: '' } });
+  await db.collection('articles').updateOne({ _id: crime.art._id }, { $unset: { 'ai.autoPublish': '' } });
+  void queuedAgain;
+  await admin.call('POST', `${NA}/run`);
+  const runLog = await waitFor(() => db.collection('automationrunlogs').findOne({ createdAt: { $gte: t0 }, heldForReview: { $gte: 1 } }), 40_000);
+  check('worker run log counts auto-publishing decisions', Boolean(runLog), await db.collection('automationrunlogs').find({ createdAt: { $gte: t0 } }).toArray());
+  const ov = await admin.call('GET', `${NA}/overview`);
+  const st = ov.json?.data?.stats;
+  check('dashboard: auto-published, ready, held and quality-rejected counts', st && st.autoPublishedToday >= 1 && st.readyToPublish >= 2 && st.heldForReview >= 2 && st.qualityRejected >= 2 && ov.json.data.settings.autoPublishedToday >= 1, st);
+  const filtered = await admin.call('GET', `${NA}/items?autoPublish=published`);
+  check('story list filter by auto-publishing decision', filtered.json?.data?.some((i) => String(i._id) === String(lib.item._id)) && filtered.json.data.every((i) => i.art?.ai?.autoPublish?.decision === 'published'), filtered.json?.data?.length);
+  const audit = await db.collection('auditlogs').find({ action: 'news_automation.settings', 'meta.autoPublish': { $exists: true } }).toArray();
+  check('settings changes to auto-publishing are audit-logged with their values', audit.length >= 3 && audit.some((a) => a.meta.autoPublish.autoPublishEnabled === true), audit.length);
+
+  /* ================= 9. Social compatibility ================= */
+  console.log('\nSocial media compatibility');
+  const draftIds = [book, tree, sports, crime, art, clean, dupLib, museum].map((x) => x.art?._id).filter(Boolean);
+  check('no social post for any article that is not published', (await db.collection('socialposts').countDocuments({ article: { $in: draftIds } })) === 0);
+  if (socialActive) {
+    const libPosts = await waitFor(async () => {
+      const p = await db.collection('socialposts').find({ article: libArt._id }).toArray();
+      return p.length ? p : null;
+    }, 15_000);
+    check('auto-published article enters the social queue; manual approval respected (Instagram skipped: no image)', libPosts?.length >= 1 && libPosts.some((p) => p.status === 'pending_approval') && libPosts.every((p) => ['pending_approval', 'skipped'].includes(p.status) && !p.url), libPosts?.map((p) => [p.platform, p.status]));
+    const again = await sa.call('POST', `/api/social/articles/${libArt._id}/posts`);
+    const after = await db.collection('socialposts').countDocuments({ article: libArt._id });
+    check('creating social posts twice does not duplicate them', after === libPosts?.length, { again: again.json, after });
+  } else {
+    check('social module has a connected account for the compatibility check (from the social suite)', false, { socialSet: socialSet.status, fb });
+  }
+  const draftShare = await sa.call('POST', `/api/social/articles/${sports.art._id}/posts`);
+  check('a draft cannot be sent to social media (409)', draftShare.status === 409, draftShare.json);
+
+  /* ================= 10. Employee submission approval ================= */
+  console.log('\nEmployee submission approval');
+  const mkArticle = async (title) => (await rep.call('POST', '/api/articles', { body: { title, category: bhopal._id, content: doc(BODY), sourceReferences: [{ title: 'नगर निगम प्रेस नोट', url: 'https://example.org/press-note' }] } })).json?.data;
+  const a1 = await mkArticle(`कर्मचारी की खबर ${u}: पार्कों में नई रोशनी`);
+  check('employee saves a draft', a1?.status === 'draft', a1);
+  const sneaky = await rep.call('PUT', `/api/articles/${a1._id}`, { body: { status: 'published', publishedAt: new Date().toISOString() } });
+  const a1db = await db.collection('articles').findOne({ _id: new ObjectId(a1._id) });
+  check('employee cannot set the status through the edit API', a1db.status === 'draft' && !a1db.publishedAt, { status: sneaky.status, db: a1db.status });
+  for (const [path, body] of [['publish', {}], ['approve', {}], ['schedule', { scheduledAt: new Date(Date.now() + 3600_000).toISOString() }], ['editor-approve', {}]]) {
+    const r = await rep.call('POST', `/api/articles/${a1._id}/${path}`, { body });
+    check(`employee cannot ${path} (403), even their own article`, r.status === 403, r.status);
+  }
+  const sub = await rep.call('POST', `/api/articles/${a1._id}/submit`, { body: { note: 'कृपया जाँचें' } });
+  check('submission gets the pending-review status ("submitted")', sub.json?.data?.status === 'submitted' && sub.json?.data?.workflow?.submittedAt, sub.json);
+  const pendingList = await admin.call('GET', '/api/articles/admin/list?queue=review&limit=100');
+  const row = pendingList.json?.data?.find((r) => r._id === a1._id);
+  check('appears in the admin approval queue with employee, date, category and sources', row && row.createdBy?.name && row.workflow?.submittedAt && row.category && row.sourceReferences?.length === 1, row);
+  const locked = await rep.call('PUT', `/api/articles/${a1._id}`, { body: { subtitle: 'बदलाव' } });
+  check('employee cannot edit while it is pending review (409)', locked.status === 409, locked.json);
+  const corr = await admin.call('POST', `/api/articles/${a1._id}/request-changes`, { body: { reason: 'स्रोत का लिंक अपडेट करें' } });
+  check('admin requests corrections', corr.json?.data?.status === 'changes_requested', corr.json);
+  const mine = await rep.call('GET', `/api/articles/admin/${a1._id}`);
+  check('employee sees the status and admin feedback', mine.json?.data?.status === 'changes_requested' && mine.json?.data?.workflow?.feedback === 'स्रोत का लिंक अपडेट करें', mine.json?.data?.workflow);
+  await rep.call('PUT', `/api/articles/${a1._id}`, { body: { subtitle: 'नगर निगम के अनुसार' } });
+  await rep.call('POST', `/api/articles/${a1._id}/submit`, { body: {} });
+  const adminEdit = await admin.call('PUT', `/api/articles/${a1._id}`, { body: { subtitle: 'नगर निगम के अनुसार (संपादित)' } });
+  check('admin can edit the submission', adminEdit.status === 200, adminEdit.json);
+  const pubA1 = await admin.call('POST', `/api/articles/${a1._id}/publish`, { body: {} });
+  check('admin approves and publishes', pubA1.json?.data?.status === 'published', pubA1.json);
+  const h1 = await db.collection('articlehistories').find({ article: new ObjectId(a1._id) }).toArray();
+  const actor = (action) => String(h1.find((h) => h.action === action)?.actor || '');
+  check('history records who submitted, requested changes, edited, approved and published', actor('submitted') === repU.id && actor('changes_requested') === adminU.id && actor('admin_approved') === adminU.id && actor('published') === adminU.id && h1.some((h) => h.action === 'edited' && String(h.actor) === adminU.id), h1.map((h) => [h.action, h.actorName]));
+
+  const a2 = await mkArticle(`कर्मचारी की दूसरी खबर ${u}: सड़क किनारे पौधे`);
+  await rep.call('POST', `/api/articles/${a2._id}/submit`, { body: {} });
+  const rej = await admin.call('POST', `/api/articles/${a2._id}/reject`, { body: { reason: 'स्रोत अपर्याप्त' } });
+  check('admin rejects with a reason', rej.json?.data?.status === 'rejected' && rej.json?.data?.workflow?.feedback === 'स्रोत अपर्याप्त', rej.json);
+  const rejPub = await rep.call('POST', `/api/articles/${a2._id}/publish`, { body: {} });
+  check('rejected submission cannot be published by the employee (403)', rejPub.status === 403, rejPub.status);
+
+  const a3 = await mkArticle(`कर्मचारी की तीसरी खबर ${u}: पुस्तकालय का समय बदला`);
+  await rep.call('POST', `/api/articles/${a3._id}/submit`, { body: {} });
+  const edApprove = await editor.call('POST', `/api/articles/${a3._id}/editor-approve`, { body: {} });
+  const edPublish = await editor.call('POST', `/api/articles/${a3._id}/publish`, { body: {} });
+  check('editor can recommend but cannot publish (403)', edApprove.json?.data?.status === 'editor_approved' && edPublish.status === 403, { a: edApprove.status, p: edPublish.status });
+  const sched = await admin.call('POST', `/api/articles/${a3._id}/schedule`, { body: { scheduledAt: new Date(Date.now() + 2 * 3600_000).toISOString() } });
+  check('admin approves and schedules', sched.json?.data?.status === 'scheduled', sched.json);
+  check('scheduled (unpublished) submission has no social posts', (await db.collection('socialposts').countDocuments({ article: new ObjectId(a3._id) })) === 0);
+  if (socialActive) {
+    const a1Posts = await waitFor(async () => (await db.collection('socialposts').countDocuments({ article: new ObjectId(a1._id) })) || null, 15_000);
+    check('approved and published submission enters the social queue', a1Posts >= 1, a1Posts);
+  }
+  const a4 = await mkArticle(`कर्मचारी की चौथी खबर ${u}: रविवार को बाजार`);
+  await rep.call('POST', `/api/articles/${a4._id}/submit`, { body: {} });
+  check('pending submission (not approved) has no social posts', (await db.collection('socialposts').countDocuments({ article: new ObjectId(a4._id) })) === 0);
+
+  await mongo.close();
+  console.log(`\n${passed} passed, ${failed} failed`);
+  process.exit(failed ? 1 : 0);
+}
+
+main().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});

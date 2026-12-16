@@ -254,6 +254,7 @@ async function main() {
     return d.status === 'failed' ? d : null;
   });
   check('after 3 attempts → failed queue', failFinal?.status === 'failed', failFinal);
+  check('failed AI generation created no article (nothing empty can be published)', (await db.collection('articles').countDocuments({ 'ai.newsItem': failItem._id })) === 0 && !failFinal?.article);
   const fq = await call('GET', `${NA}/items?queue=failed`);
   check('queue: failed lists it', fq.json?.data?.some((i) => String(i._id) === String(failItem._id)));
 
