@@ -144,10 +144,17 @@ async function main() {
   await admin.call('POST', `${NA}/sources/${seId}/fetch`);
   const seDoc = await db.collection('newssources').findOne({ _id: new ObjectId(seId) });
   check('500: temporary → exponential backoff (well under 24 h)', seDoc.lastErrorCode === 'SERVER_ERROR' && seDoc.nextFetchAt.getTime() < Date.now() + 6 * 3600_000, seDoc?.nextFetchAt);
+  // Reproduce a record written before diagnostics were classified (what production's PIB source showed).
+  await db.collection('newssources').updateOne({ _id: new ObjectId(deniedId) }, { $set: { lastError: 'The source answered HTTP 403', lastErrorCode: '' } });
   const savedTest = await admin.call('POST', `${NA}/sources/${deniedId}/test`);
   const afterTest = await db.collection('newssources').findOne({ _id: new ObjectId(deniedId) });
   const testLog = await db.collection('sourcefetchlogs').findOne({ source: new ObjectId(deniedId), trigger: 'test' });
   check('saved-source test: result kept on the source + history, schedule unchanged', savedTest.status === 200 && savedTest.json.data.ok === false && afterTest.lastTest?.code === 'ACCESS_DENIED' && afterTest.lastTest.httpStatus === 403 && String(afterTest.nextFetchAt) === String(dnDoc.nextFetchAt) && testLog?.errorCode === 'ACCESS_DENIED', { status: savedTest.status, body: savedTest.json, lastTest: afterTest?.lastTest ?? null, testLog });
+  check('saved-source test: a stale un-classified failure reason is replaced, failure count unchanged', afterTest.lastErrorCode === 'ACCESS_DENIED' && /^Access denied \(HTTP 403\)/.test(afterTest.lastError) && afterTest.lastHttpStatus === 403 && afterTest.consecutiveFailures === dnDoc.consecutiveFailures, { lastError: afterTest?.lastError, code: afterTest?.lastErrorCode, fails: [dnDoc?.consecutiveFailures, afterTest?.consecutiveFailures] });
+  const neverFailedId = await mk('Never fetched, denied', `${STUB}/feeds/cdn-denied?fh=${u}&nf=1`);
+  await admin.call('POST', `${NA}/sources/${neverFailedId}/test`);
+  const nfDoc = await db.collection('newssources').findOne({ _id: new ObjectId(neverFailedId) });
+  check('saved-source test on a source with no fetch failures does not invent one', nfDoc.lastTest?.code === 'ACCESS_DENIED' && !nfDoc.lastError && !nfDoc.lastErrorCode && (nfDoc.consecutiveFailures || 0) === 0, { lastError: nfDoc?.lastError, fails: nfDoc?.consecutiveFailures });
   const okSaved = await admin.call('POST', `${NA}/sources/${officialId}/test`);
   check('saved-source test on a working official feed → ok, rights allow AI', okSaved.json?.data?.ok === true && okSaved.json.data.rights.mode === 'official_public', okSaved.json?.data);
 

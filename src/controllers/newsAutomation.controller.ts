@@ -254,6 +254,12 @@ export async function testSavedSource(req: Request, res: Response) {
           rightsValid: result.rights.valid,
           generationAllowed: result.rights.generationAllowed,
         },
+        // A failing test on a source that already shows a fetch failure refreshes the visible reason, so an
+        // older or less precise message (e.g. one stored before diagnostics were classified) is not left
+        // on screen. The failure count and fetch schedule are untouched; only real fetches change them.
+        ...(!result.ok && source.consecutiveFailures > 0
+          ? { lastError: result.message.slice(0, 1000), lastErrorCode: result.code, lastHttpStatus: result.httpStatus }
+          : {}),
       },
     },
   );
