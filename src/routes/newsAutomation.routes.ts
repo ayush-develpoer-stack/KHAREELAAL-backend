@@ -14,6 +14,9 @@ import {
   sourceUpdateSchema,
   verifySchema,
   logsQuery,
+  catalogSyncSchema,
+  imageGenerateSchema,
+  imageListQuery,
 } from '../validators/newsAutomation.validator';
 
 const router = Router();
@@ -46,6 +49,13 @@ router.put('/sources/:id', requirePermission('automation.manage'), validate({ pa
 router.delete('/sources/:id', requirePermission('automation.manage'), params, ctrl.deleteSource);
 router.post('/sources/:id/fetch', requirePermission('automation.manage'), fetchLimiter, params, ctrl.fetchSourceNow);
 router.post('/sources/:id/test', requirePermission('automation.manage'), fetchLimiter, params, ctrl.testSavedSource);
+
+router.get('/catalog', ctrl.catalog);
+router.post('/catalog/sync', requirePermission('automation.manage'), fetchLimiter, validate({ body: catalogSyncSchema }), ctrl.syncSourceCatalog);
+
+router.get('/images', validate({ query: imageListQuery }), ctrl.images);
+router.get('/articles/:id/images', params, ctrl.articleImages);
+router.post('/articles/:id/image', requirePermission('ai.use'), requireAnyPermission('articles.review', 'automation.manage'), aiLimiter, validate({ params: idParams, body: imageGenerateSchema }), ctrl.generateArticleImage);
 
 router.get('/settings', ctrl.getSettings);
 router.put('/settings', requirePermission('automation.manage'), validate({ body: automationSettingsSchema }), ctrl.updateSettings);

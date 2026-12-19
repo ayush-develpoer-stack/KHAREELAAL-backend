@@ -163,6 +163,8 @@ export interface SafeResponse {
   status: number;
   headers: http.IncomingHttpHeaders;
   body: string;
+  /** Raw bytes (for binary responses such as images). */
+  buffer: Buffer;
   finalUrl: string;
 }
 
@@ -214,7 +216,10 @@ function requestOnce(url: URL, options: SafeFetchOptions, deadline: number): Pro
           }
           chunks.push(chunk);
         });
-        stream.on('end', () => resolve({ status: res.statusCode || 0, headers: res.headers, body: Buffer.concat(chunks).toString('utf8'), finalUrl: url.toString() }));
+        stream.on('end', () => {
+          const buffer = Buffer.concat(chunks);
+          resolve({ status: res.statusCode || 0, headers: res.headers, body: buffer.toString('utf8'), buffer, finalUrl: url.toString() });
+        });
         stream.on('error', () => reject(new FetchError(`Could not read the response from ${url.hostname}`, 'READ_ERROR', res.statusCode)));
       },
     );

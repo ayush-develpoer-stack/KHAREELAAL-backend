@@ -1,12 +1,13 @@
 import { env } from '../../config/env';
 import { isDatabaseReady } from '../../config/db';
-import { AutomationLockModel, AutomationRunLogModel, NewsItemModel, NewsSourceModel } from '../../models';
+import { AutomationCounterModel, AutomationLockModel, AutomationRunLogModel, NewsItemModel, NewsSourceModel } from '../../models';
 import { logger } from '../../utils/logger';
 import { fetchSource, WORKER_ID } from './fetcher';
 import { claimNextQueued, processClaimedItem } from './generator';
 import { purgeStaleItems } from './queries';
 import { raiseAlert } from './alerts';
-import { getAutomationSettings } from './settings';
+import { getAutomationSettings, istDay } from './settings';
+import { autoSyncCatalogIfNeeded, verifyCatalogSources } from './sourceCatalog';
 
 /**
  * News automation worker.
@@ -30,9 +31,22 @@ const GENERATIONS_PER_CYCLE_HARD_CAP = 10;
 
 let timer: NodeJS.Timeout | null = null;
 let inProcess = false;
+let manualRerun = false;
+let runningTrigger: Trigger | null = null;
 let lastLocalTickAt: Date | null = null;
 
 export type Trigger = 'schedule' | 'manual' | 'cron';
+
+/** True the first time it is called on an IST day for `key` (cluster-safe, via a unique counter). */
+async function onceToday(key: string): Promise<boolean> {
+  try {
+    await AutomationCounterModel.create({ key: `${key}:${istDay()}`, count: 1 });
+    return true;
+  } catch (err: any) {
+    if (err?.code === 11000) return false;
+    throw err;
+  }
+}
 
 async function acquireLease(): Promise<boolean> {
   const now = new Date();
@@ -120,8 +134,13 @@ async function writeRunLog(trigger: Trigger, startedAt: Date, summary: Record<st
 /** One full cycle: fetch due sources, auto-queue eligible stories (if enabled), drain the queue. */
 export async function runCycle(trigger: Trigger): Promise<Record<string, unknown>> {
   if (!isDatabaseReady()) return { skipped: 'database not ready' };
-  if (inProcess) return { skipped: 'a cycle is already running in this instance' };
+  if (inProcess) {
+    // An admin's "Run now" during a scheduled cycle is not dropped: it runs right after the current cycle.
+    if (trigger === 'manual' && runningTrigger !== 'manual') manualRerun = true;
+    return { skipped: 'a cycle is already running in this instance' };
+  }
   inProcess = true;
+  runningTrigger = trigger;
   lastLocalTickAt = new Date();
   try {
     if (!(await acquireLease())) return { skipped: 'another instance holds the worker lock' };
@@ -136,6 +155,16 @@ export async function runCycle(trigger: Trigger): Promise<Record<string, unknown
         await writeRunLog(trigger, startedAt, summary);
         return summary;
       }
+      // 0. Official source catalog: add newly verified sources once per catalog version, and re-verify
+      //    auto-managed catalog sources once a day (never touches sources an admin manages).
+      try {
+        const synced = await autoSyncCatalogIfNeeded(settings as any);
+        if (synced) summary.catalog = { created: synced.filter((r) => r.action === 'created').length, enabled: synced.filter((r) => r.action === 'created' && r.enabled).length };
+        if (env.SOURCE_CATALOG_AUTO_SYNC && (await onceToday('catalog-verify'))) summary.catalogVerify = await verifyCatalogSources();
+      } catch (err) {
+        logger.warn(`Source catalog maintenance failed: ${(err as Error).message}`);
+      }
+      await renewLease();
       // 1. Fetch
       if (settings.autoFetchEnabled || trigger === 'manual') {
         const now = new Date();
@@ -196,6 +225,11 @@ export async function runCycle(trigger: Trigger): Promise<Record<string, unknown
     }
   } finally {
     inProcess = false;
+    runningTrigger = null;
+    if (manualRerun) {
+      manualRerun = false;
+      setImmediate(() => triggerCycle('manual'));
+    }
   }
 }
 

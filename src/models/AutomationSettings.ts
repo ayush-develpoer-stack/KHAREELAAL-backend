@@ -80,6 +80,38 @@ const automationSettingsSchema = new Schema(
     /** Also show the English version publicly when the article is auto-published (it is otherwise an unreviewed AI draft). */
     autoPublishEnglish: { type: Boolean, default: false },
 
+    /* --- Featured images for automated drafts (services/newsAutomation/images). All OFF by default. --- */
+    /** Master switch: find or create a featured image for each new automated draft. */
+    imagesEnabled: { type: Boolean, default: false },
+    /**
+     * Order of attempts. licensed_then_ai (default): a rights-verified photo first, an AI illustration
+     * only when none fits. Every licensed photo must pass a per-file licence check; nothing risky is ever used.
+     */
+    imageStrategy: { type: String, enum: ['licensed_then_ai', 'ai_then_licensed', 'licensed_only', 'ai_only'], default: 'licensed_then_ai' },
+    /** Licensed photo libraries to search (those needing a key are skipped until the key is set on the server). */
+    licensedImageProviders: { type: [String], default: ['wikimedia', 'pexels', 'pixabay'] },
+    /** AI illustrations (paid). Off by default even when images are on. */
+    aiImagesEnabled: { type: Boolean, default: false },
+    aiImageProvider: { type: String, enum: ['openrouter', 'openai'], default: 'openrouter' },
+    /** Empty = the server default (OPENROUTER_IMAGE_MODEL / OPENAI_IMAGE_MODEL). */
+    aiImageModel: { type: String, trim: true, maxlength: 120, default: '' },
+    imageAspectRatio: { type: String, enum: ['16:9', '4:3', '3:2', '1:1'], default: '16:9' },
+    imageQuality: { type: String, enum: ['standard', 'high'], default: 'standard' },
+    /** Separate from the text-generation limits. */
+    maxAiImagesPerDay: { type: Number, min: 0, max: 200, default: 10 },
+    aiImageDailyBudgetUsd: { type: Number, min: 0, max: 1000, default: 0.5 },
+    aiImageMonthlyBudgetUsd: { type: Number, min: 0, max: 10000, default: 5 },
+    /** Worst-case cost of one AI image, used to keep the budget safe when the provider does not report the cost. */
+    aiImageMaxCostUsd: { type: Number, min: 0.001, max: 5, default: 0.08 },
+    /** Automatic attempts per article before the image is left pending for an editor. */
+    maxImageAttempts: { type: Number, min: 1, max: 5, default: 2 },
+
+    /** Add the built-in verified source catalog automatically (only missing sources; never edits existing ones). */
+    sourceCatalogAutoSync: { type: Boolean, default: true },
+    /** Catalog version last synced (set by the system). */
+    sourceCatalogVersion: { type: String, default: '' },
+    sourceCatalogSyncedAt: { type: Date },
+
     /** Headline similarity (0–1) at which a new item joins an existing story cluster as a duplicate. */
     relatedThreshold: { type: Number, min: 0.3, max: 0.95, default: 0.55 },
     duplicateWindowHours: { type: Number, min: 6, max: 336, default: 72 },

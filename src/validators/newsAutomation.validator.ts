@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { AI_PROVIDERS, NEWS_TOPICS, SOURCE_RIGHTS, SOURCE_SCOPES, SOURCE_TRUST, SOURCE_TYPES } from '../models';
+import { AI_IMAGE_PROVIDERS, AI_PROVIDERS, LICENSED_IMAGE_PROVIDERS, NEWS_TOPICS, SOURCE_RIGHTS, SOURCE_SCOPES, SOURCE_TRUST, SOURCE_TYPES } from '../models';
 import { objectId, optionalTrimmed } from './common';
 
 const httpsish = z
@@ -126,8 +126,32 @@ export const automationSettingsSchema = z
     autoPublishEnglish: z.boolean().optional(),
     relatedThreshold: z.coerce.number().min(0.3).max(0.95).optional(),
     duplicateWindowHours: z.coerce.number().int().min(6).max(336).optional(),
+    sourceCatalogAutoSync: z.boolean().optional(),
+    imagesEnabled: z.boolean().optional(),
+    imageStrategy: z.enum(['licensed_then_ai', 'ai_then_licensed', 'licensed_only', 'ai_only']).optional(),
+    licensedImageProviders: z.array(z.enum(LICENSED_IMAGE_PROVIDERS)).max(LICENSED_IMAGE_PROVIDERS.length).optional(),
+    aiImagesEnabled: z.boolean().optional(),
+    aiImageProvider: z.enum(AI_IMAGE_PROVIDERS).optional(),
+    aiImageModel: z.string().trim().max(120).regex(/^[A-Za-z0-9._:/-]*$/, 'Invalid model name').optional(),
+    imageAspectRatio: z.enum(['16:9', '4:3', '3:2', '1:1']).optional(),
+    imageQuality: z.enum(['standard', 'high']).optional(),
+    maxAiImagesPerDay: z.coerce.number().int().min(0).max(200).optional(),
+    aiImageDailyBudgetUsd: z.coerce.number().min(0).max(1000).optional(),
+    aiImageMonthlyBudgetUsd: z.coerce.number().min(0).max(10000).optional(),
+    aiImageMaxCostUsd: z.coerce.number().min(0.001).max(5).optional(),
+    maxImageAttempts: z.coerce.number().int().min(1).max(5).optional(),
   })
   .strict();
+
+export const imageGenerateSchema = z.object({ mode: z.enum(['auto', 'licensed', 'ai']).optional() }).strict();
+export const imageListQuery = z.object({
+  article: objectId.optional(),
+  status: z.enum(['success', 'failed', 'skipped']).optional(),
+  kind: z.enum(['licensed', 'ai']).optional(),
+  page: z.coerce.number().int().min(1).max(10000).optional(),
+  limit: z.coerce.number().int().min(1).max(100).optional(),
+});
+export const catalogSyncSchema = z.object({ keys: z.array(z.string().trim().min(1).max(80)).max(200).optional() }).strict();
 
 export const itemListQuery = z.object({
   queue: z.enum(['collected', 'pending', 'drafts', 'needs_verification', 'duplicates', 'approved', 'rejected', 'failed']).optional(),

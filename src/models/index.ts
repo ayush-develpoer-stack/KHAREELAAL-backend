@@ -23,3 +23,4 @@ export * from './NewsSource';
 export * from './NewsItem';
 export * from './AutomationSettings';
 export * from './Social';
+export * from './ImageAsset';

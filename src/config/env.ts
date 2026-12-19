@@ -55,6 +55,20 @@ const schema = z.object({
   OPENAI_MODEL: z.string().default('gpt-4o-mini'),
   /** OpenAI-compatible endpoint (default: OpenAI). Server configuration only; never settable from the admin. */
   OPENAI_BASE_URL: z.string().url().default('https://api.openai.com/v1'),
+  /* Featured images: AI illustration models and licensed photo libraries (all optional). */
+  OPENROUTER_IMAGE_MODEL: z.string().default('google/gemini-nano-banana-2.1'),
+  OPENAI_IMAGE_MODEL: z.string().default('gpt-image-1'),
+  PEXELS_API_KEY: optionalString,
+  PIXABAY_API_KEY: optionalString,
+  IMAGE_HTTP_TIMEOUT_MS: z.coerce.number().int().min(2000).max(180000).default(25000),
+  WIKIMEDIA_API_URL: z.string().url().default('https://commons.wikimedia.org/w/api.php'),
+  PEXELS_API_URL: z.string().url().default('https://api.pexels.com/v1/search'),
+  PIXABAY_API_URL: z.string().url().default('https://pixabay.com/api/'),
+  /** Built-in official source catalog sync from the worker (set false to disable, e.g. in tests). */
+  SOURCE_CATALOG_AUTO_SYNC: z
+    .string()
+    .optional()
+    .transform((v) => v !== 'false'),
   GEMINI_API_KEY: optionalString,
   GEMINI_MODEL: z.string().default('gemini-2.5-flash'),
   AI_PROVIDER_TIMEOUT_MS: z.coerce.number().int().positive().default(180000),

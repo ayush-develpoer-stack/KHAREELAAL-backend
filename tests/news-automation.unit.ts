@@ -215,6 +215,38 @@ async function main() {
   const { FETCH_USER_AGENT } = await import('../src/services/newsAutomation/safeFetch');
   check('User-Agent is an honest bot identity with a contact URL (no browser imitation)', /^KhareelaalNewsBot\/\d/.test(FETCH_USER_AGENT) && /\+https?:\/\//.test(FETCH_USER_AGENT) && !/Mozilla|Chrome|Safari/.test(FETCH_USER_AGENT), FETCH_USER_AGENT);
 
+  console.log('Featured images: licence checks, relevance, prompt safety');
+  const lic = await import('../src/services/newsAutomation/images/licensed');
+  const ai = await import('../src/services/newsAutomation/images/aiImage');
+  const img = await import('../src/services/newsAutomation/images');
+  const cm = (o: Record<string, string>) => Object.fromEntries(Object.entries(o).map(([k, v]) => [k, { value: v }]));
+  check('Commons CC BY-SA 4.0 → creative_commons with attribution', (() => { const r = lic.classifyCommonsLicense(cm({ License: 'cc-by-sa-4.0', LicenseShortName: 'CC BY-SA 4.0', AttributionRequired: 'true' })); return r.ok && r.license === 'creative_commons' && r.attribution; })());
+  check('Commons CC0 and PD → public_domain', lic.classifyCommonsLicense(cm({ License: 'cc0' })).license === 'public_domain' && lic.classifyCommonsLicense(cm({ License: 'pd' })).ok);
+  check('Commons NC / ND refused', !lic.classifyCommonsLicense(cm({ License: 'cc-by-nc-4.0' })).ok && !lic.classifyCommonsLicense(cm({ License: 'cc-by-nd-2.0' })).ok && !lic.classifyCommonsLicense(cm({ License: 'cc-by-nc-sa-3.0' })).ok);
+  check('Commons fair use / GFDL-only / missing licence refused', !lic.classifyCommonsLicense(cm({ License: 'fair use' })).ok && !lic.classifyCommonsLicense(cm({ License: 'gfdl' })).ok && !lic.classifyCommonsLicense(cm({})).ok);
+  check('Commons personality / trademark restrictions refused even with CC BY', !lic.classifyCommonsLicense(cm({ License: 'cc-by-4.0', Restrictions: 'personality' })).ok);
+  check('keywords: English only, stop-words removed', JSON.stringify(lic.keywords('Photo of the Bhopal Municipal Corporation building in भोपाल')) === JSON.stringify(['bhopal', 'municipal', 'corporation', 'building']));
+  check('relevance: needs two matching keywords', lic.isRelevant(['bhopal', 'lake'], 'Upper Lake, Bhopal at dusk') && !lic.isRelevant(['bhopal', 'lake'], 'Bhopal railway station'));
+  check('relevance: one-word query needs that word', lic.isRelevant(['classroom'], 'A classroom in a school') && !lic.isRelevant(['classroom'], 'Football ground'));
+  const q = img.searchQueries({ ai: { imageSuggestion: { searchTerms: 'Bhopal collectorate building', brief: 'file photo of collectorate' } }, en: { title: 'Collector reviews preparations' }, location: 'Bhopal' } as any);
+  check('search queries: AI keywords first, de-duplicated', q[0].join(' ') === 'bhopal collectorate building' && q.length === 3, q);
+  const sensitive = ai.buildImagePrompt({ subject: 'road accident on highway', sensitivity: ['crime', 'disaster'], aspectRatio: '16:9' });
+  check('AI prompt: sensitive story → no people, illustration, no text/logos', /No people/.test(sensitive) && /NOT a photograph/.test(sensitive) && /no text/i.test(sensitive) && /logos/.test(sensitive));
+  const ordinary = ai.buildImagePrompt({ subject: 'library opens', aspectRatio: '16:9' });
+  check('AI prompt: ordinary story → only anonymous figures, no public figures', /anonymous/.test(ordinary) && /no real public figures/.test(ordinary) && /16:9/.test(ordinary));
+  const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(20000)]);
+  const jpg = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(20000)]);
+  check('image sniffing: PNG/JPEG accepted, HTML and tiny files refused', ai.sniffImage(png) === 'image/png' && ai.sniffImage(jpg) === 'image/jpeg' && ai.sniffImage(Buffer.from('<html>'.padEnd(20000, ' '))) === null && ai.sniffImage(png.subarray(0, 100)) === null);
+
+  console.log('Source catalog');
+  const cat = await import('../src/services/newsAutomation/sourceCatalog');
+  check('catalog keys and feed URLs are unique', new Set(cat.SOURCE_CATALOG.map((e) => e.key)).size === cat.SOURCE_CATALOG.length && new Set(cat.SOURCE_CATALOG.map((e) => e.feedUrl)).size === cat.SOURCE_CATALOG.length);
+  check('every catalog entry records its terms page and quote', cat.SOURCE_CATALOG.every((e) => /^https:\/\//.test(e.termsUrl) && e.termsQuote.length > 20));
+  check('permission_pending entries are never auto-enabled', cat.SOURCE_CATALOG.filter((e) => e.rightsMode === 'permission_pending').every((e) => !e.autoEnable));
+  check('licensed entries carry a licence reference', cat.SOURCE_CATALOG.filter((e) => e.rightsMode === 'licensed').every((e) => Boolean(e.licenseReference)));
+  check('third-party publishers are discovery-only (metadata_only)', cat.SOURCE_CATALOG.filter((e) => e.trustLevel !== 'official').every((e) => e.rightsMode === 'metadata_only' || e.rightsMode === 'licensed'));
+  check('RBI (no-modification terms) is not used as a generation source', cat.SOURCE_CATALOG.filter((e) => e.key.startsWith('rbi')).every((e) => e.rightsMode === 'metadata_only'));
+
   console.log(`\n${passed} passed, ${failed} failed`);
   process.exit(failed ? 1 : 0);
 }

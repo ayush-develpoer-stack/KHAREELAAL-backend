@@ -166,6 +166,8 @@ function newsDraftReply(user) {
   };
 }
 const feedLog = [];
+const imageLog = [];
+const STUB_PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(30_000, 3)]).toString('base64');
 function feedRoute(req, res) {
   const u = new URL(req.url, 'http://stub');
   const base = `http://127.0.0.1:${STUB_PORT}`;
@@ -209,6 +211,9 @@ function feedRoute(req, res) {
         { t: 'कला प्रदर्शनी का आयोजन', l: `${base}/ap/art`, d: 'AUTOPUB_UNSUP_art संस्कृति विभाग के अनुसार भोपाल में कला प्रदर्शनी 10 दिन चलेगी।' },
         { t: 'डिजिटल पढ़ाई के लिए नई सुविधा', l: `${base}/ap/library-dup`, d: 'AUTOPUB_DUP_library नगर निगम ने कहा कि 300 सीटों की यह सुविधा 15 जनवरी से उपलब्ध होगी।' },
       ])), true;
+    case '/feeds/images.xml':
+      res.writeHead(200, { 'Content-Type': 'application/rss+xml' });
+      return res.end(rss([{ t: 'IMGTEST नर्मदा तट पर नया घाट तैयार, 2 करोड़ की लागत', l: `${base}/img-news/ghat`, d: 'जिला प्रशासन के अनुसार 2 करोड़ रुपये की लागत से नया घाट बनाया गया है।' }])), true;
     case '/private/feed.xml':
       res.writeHead(200, { 'Content-Type': 'application/rss+xml' });
       return res.end(rss([{ t: 'should never be read', l: `${base}/private/x` }])), true;
@@ -259,6 +264,35 @@ function feedRoute(req, res) {
       return json(res, 200, { articles: [{ title: 'राज्य स्तरीय खेल प्रतियोगिता का समापन समारोह', url: `${base}/api-story/1`, description: 'खेल', publishedAt: new Date(Date.now() - 7200_000).toISOString() }] }), true;
     case '/__feedlog':
       return json(res, 200, feedLog), true;
+    /* ---- featured images: Wikimedia Commons API + image files (tests/images.e2e.mjs) ---- */
+    case '/commons/api.php': {
+      const q = u.searchParams.get('gsrsearch') || '';
+      imageLog.push({ api: 'commons', q });
+      if (q.includes('busy')) return json(res, 200, { error: { code: 'cirrussearch-too-busy-error', info: 'Search is currently too busy.' } }), true;
+      const page = (index, title, w, h, meta, file = 'lake.jpg') => ({ index, title: `File:${title}`, imageinfo: [{ url: `${base}/img/${file}`, thumburl: `${base}/img/${file}`, thumbwidth: Math.min(w, 1600), thumbheight: Math.round((Math.min(w, 1600) * h) / w), width: w, height: h, mime: 'image/jpeg', descriptionurl: `${base}/commons/wiki/${encodeURIComponent(title)}`, extmetadata: Object.fromEntries(Object.entries(meta).map(([k, v]) => [k, { value: v }])) }] });
+      const ccbysa = { License: 'cc-by-sa-4.0', LicenseShortName: 'CC BY-SA 4.0', LicenseUrl: 'https://creativecommons.org/licenses/by-sa/4.0', AttributionRequired: 'true', Artist: '<a href="//commons.wikimedia.org/wiki/User:Test">Test Photographer</a>', ImageDescription: 'Upper Lake in Bhopal at sunset', Restrictions: '' };
+      if (q.includes('nomatch')) return json(res, 200, { query: { pages: [page(1, 'Football ground.jpg', 2000, 1200, { ...ccbysa, ImageDescription: 'A football ground' })] } }), true;
+      if (q.includes('htmlfile')) return json(res, 200, { query: { pages: [page(1, 'Htmlfile lake Bhopal.jpg', 2000, 1200, ccbysa, 'not-an-image.jpg')] } }), true;
+      return json(res, 200, {
+        query: {
+          pages: [
+            page(1, 'Bhopal lake noncommercial.jpg', 3000, 2000, { ...ccbysa, License: 'cc-by-nc-sa-4.0', LicenseShortName: 'CC BY-NC-SA 4.0' }),
+            page(2, 'Bhopal lake portrait.jpg', 900, 1600, ccbysa),
+            page(3, 'Bhopal lake person.jpg', 3000, 2000, { ...ccbysa, Restrictions: 'personality' }),
+            page(4, 'Upper Lake, Bhopal.jpg', 3200, 1800, ccbysa),
+          ],
+        },
+      }), true;
+    }
+    case '/img/lake.jpg':
+      imageLog.push({ api: 'download', path: u.pathname });
+      res.writeHead(200, { 'Content-Type': 'image/jpeg' });
+      return res.end(Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(24_000, 7)])), true;
+    case '/img/not-an-image.jpg':
+      res.writeHead(200, { 'Content-Type': 'image/jpeg' });
+      return res.end('<html>'.padEnd(20_000, ' ')), true;
+    case '/__images':
+      return json(res, 200, imageLog), true;
     default:
       return false;
   }
@@ -387,6 +421,12 @@ const stub = http.createServer((req, res) => {
     } catch {
       return json(res, 400, { message: 'bad json' });
     }
+    if (req.url === '/v1/chat/completions' && Array.isArray(data.modalities) && data.modalities.includes('image')) {
+      const prompt = String(data.messages?.at(-1)?.content || '');
+      imageLog.push({ api: 'ai-image', model: data.model, modalities: data.modalities, aspect: data.image_config?.aspect_ratio, prompt });
+      if (prompt.includes('nocredit')) return json(res, 402, { error: { message: 'This request requires at least $1.00 in balance for image or video output.', code: 402 } });
+      return json(res, 200, { model: data.model, choices: [{ message: { content: '', images: [{ type: 'image_url', image_url: { url: `data:image/png;base64,${STUB_PNG}` } }] }, finish_reason: 'stop' }], usage: { prompt_tokens: 40, completion_tokens: 1290, total_tokens: 1330, cost: 0.039 } });
+    }
     if (req.url === '/v1/chat/completions') {
       const last = data.messages?.at(-1)?.content || '';
       if (String(data.messages?.[0]?.content || '').includes('KHAREELAAL_NEWS_AUTOMATION_DRAFT')) {
@@ -472,6 +512,10 @@ const serverEnv = {
   LINKEDIN_API_BASE_URL: `http://127.0.0.1:${STUB_PORT}/li`,
   SOCIAL_HTTP_TIMEOUT_MS: '2000',
   PUBLIC_SITE_URL: 'https://khareelaal.test',
+  // Featured images: Commons API stub; the built-in source catalog must not reach the internet in tests.
+  WIKIMEDIA_API_URL: `http://127.0.0.1:${STUB_PORT}/commons/api.php`,
+  IMAGE_HTTP_TIMEOUT_MS: '5000',
+  SOURCE_CATALOG_AUTO_SYNC: 'false',
 };
 // A server left over from an aborted run would silently answer instead of a fresh one.
 if (await fetch(`http://127.0.0.1:${API_PORT}/api/health`).then(() => true, () => false)) {
@@ -499,9 +543,10 @@ try {
   const d = want('social') ? await run('node', ['tests/social.e2e.mjs'], { ...testEnv, E2E_CRON_SECRET: serverEnv.NEWS_AUTOMATION_CRON_SECRET }) : 0;
   const e = want('auto-publish') ? await run('node', ['tests/auto-publish.e2e.mjs'], testEnv) : 0;
   const f = want('feed-health') ? await run('node', ['tests/feed-health.e2e.mjs'], testEnv) : 0;
+  const g = want('images') ? await run('node', ['tests/images.e2e.mjs'], testEnv) : 0;
   if (only.length) console.log(`(subset run: ${only.join(', ')})`);
-  code = a || b || c || d || e || f;
-  console.log(`\n=== Suites: e2e ${a === 0 ? 'PASSED' : 'FAILED'}, workflow ${b === 0 ? 'PASSED' : 'FAILED'}, news-automation ${c === 0 ? 'PASSED' : 'FAILED'}, social ${d === 0 ? 'PASSED' : 'FAILED'}, auto-publish ${e === 0 ? 'PASSED' : 'FAILED'}, feed-health ${f === 0 ? 'PASSED' : 'FAILED'} ===`);
+  code = a || b || c || d || e || f || g;
+  console.log(`\n=== Suites: e2e ${a === 0 ? 'PASSED' : 'FAILED'}, workflow ${b === 0 ? 'PASSED' : 'FAILED'}, news-automation ${c === 0 ? 'PASSED' : 'FAILED'}, social ${d === 0 ? 'PASSED' : 'FAILED'}, auto-publish ${e === 0 ? 'PASSED' : 'FAILED'}, feed-health ${f === 0 ? 'PASSED' : 'FAILED'}, images ${g === 0 ? 'PASSED' : 'FAILED'} ===`);
 } catch (err) {
   console.error(err);
 } finally {

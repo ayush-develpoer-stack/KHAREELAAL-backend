@@ -68,6 +68,8 @@ const imageSuggestionSchema = new Schema(
     caption: { type: String, trim: true, maxlength: 500, default: '' },
     /** What kind of image would fit (for searching the newsroom's own/licensed library). */
     brief: { type: String, trim: true, maxlength: 300, default: '' },
+    /** Neutral English keywords for the licensed-photo search (no personal names). */
+    searchTerms: { type: String, trim: true, maxlength: 120, default: '' },
   },
   { _id: false },
 );
@@ -123,6 +125,23 @@ const aiMetaSchema = new Schema(
           default: undefined,
         },
         reasons: { type: [String], default: undefined },
+      },
+      { _id: false },
+    ), default: undefined },
+    /**
+     * Featured-image job (services/newsAutomation/images). `status: running` doubles as a lock so two
+     * workers never fetch / generate an image for the same article at once (no duplicate charges).
+     */
+    imageJob: { type: new Schema(
+      {
+        status: { type: String, enum: ['running', 'done', 'pending', 'failed'], default: 'pending' },
+        /** licensed | ai: what is currently set as the featured image. */
+        kind: { type: String, default: '' },
+        provider: { type: String, default: '' },
+        attempts: { type: Number, default: 0 },
+        lastError: { type: String, default: '' },
+        startedAt: { type: Date },
+        updatedAt: { type: Date },
       },
       { _id: false },
     ), default: undefined },

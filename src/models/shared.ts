@@ -2,7 +2,7 @@ import { Schema } from 'mongoose';
 
 /** Image reference stored on documents. `publicId` links back to Cloudinary / Media. */
 /** Rights basis of an image. '' = not recorded (older images). */
-export const IMAGE_LICENSES = ['', 'own', 'licensed', 'agency', 'creative_commons', 'public_domain', 'government', 'handout'] as const;
+export const IMAGE_LICENSES = ['', 'own', 'licensed', 'agency', 'creative_commons', 'public_domain', 'government', 'handout', 'ai_generated'] as const;
 export type ImageLicense = (typeof IMAGE_LICENSES)[number];
 
 export const imageSubSchema = new Schema(

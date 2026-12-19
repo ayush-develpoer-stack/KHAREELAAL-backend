@@ -10,6 +10,12 @@ import { queueItem } from '../services/newsAutomation/generator';
 import { dashboardStats, getItemDetail, listItems, listLogs, queueCounts } from '../services/newsAutomation/queries';
 import { assertSafeUrl, FetchError } from '../services/newsAutomation/safeFetch';
 import { getAutomationSettings, usageSnapshot } from '../services/newsAutomation/settings';
+import { ensureFeaturedImage, imageUsageSnapshot, listImageAssets } from '../services/newsAutomation/images';
+import { aiImageProviderConfigured, defaultImageModel } from '../services/newsAutomation/images/aiImage';
+import { licensedProviderConfigured } from '../services/newsAutomation/images/licensed';
+import { catalogStatus, syncCatalog } from '../services/newsAutomation/sourceCatalog';
+import { socialOverview } from '../services/social/social.service';
+import { ImageAssetModel } from '../models';
 import { autoPublishedToday } from '../services/newsAutomation/autoPublish';
 import { hasPermission } from '../services/rbac.service';
 import { getWorkerStatus, triggerCycle, triggerQueueSoon } from '../services/newsAutomation/worker';
@@ -40,12 +46,27 @@ export async function overview(_req: Request, res: Response) {
     dashboardStats(),
   ]);
   const enabledSources = await NewsSourceModel.countDocuments({ enabled: true });
+  const [images, lastSuccess, discovered, social] = await Promise.all([
+    imageUsageSnapshot(settings),
+    NewsSourceModel.findOne({ lastSuccessAt: { $exists: true } }).sort({ lastSuccessAt: -1 }).select('name lastSuccessAt').lean(),
+    NewsSourceModel.aggregate([{ $group: { _id: null, total: { $sum: '$totalItems' } } }]),
+    socialOverview().catch(() => null),
+  ]);
   sendSuccess(res, {
     counts,
     stats,
     worker,
     usage,
-    sources: { total: sources, enabled: enabledSources, withErrors: sourceErrors },
+    sources: { total: sources, enabled: enabledSources, withErrors: sourceErrors, lastSuccessAt: lastSuccess?.lastSuccessAt || null, lastSuccessName: lastSuccess?.name || '', storiesDiscovered: discovered[0]?.total || 0 },
+    images: { ...images, enabled: settings.imagesEnabled, aiEnabled: settings.aiImagesEnabled, strategy: settings.imageStrategy, provider: settings.aiImageProvider, providerConfigured: aiImageProviderConfigured(settings.aiImageProvider as any) },
+    // Status only (the full social settings stay behind the social.* permissions).
+    social: social
+      ? {
+          configured: social.configured,
+          accounts: (social.accounts as any[]).map((a) => ({ platform: a.platform, connected: a.connected, enabled: a.enabled, needsReconnect: a.needsReconnect, tokenExpiresAt: a.tokenExpiresAt, publishedToday: a.publishedToday })),
+          counts: social.counts,
+        }
+      : null,
     settings: {
       paused: settings.paused,
       pausedAt: settings.pausedAt || null,
@@ -193,6 +214,8 @@ export async function updateSource(req: Request, res: Response) {
   // A changed URL starts fresh (no stale ETag, fetch soon).
   if (body.feedUrl && body.feedUrl !== source.feedUrl) Object.assign(body, { etag: '', lastModified: '', nextFetchAt: null, consecutiveFailures: 0 });
   if (body.enabled === true && !source.enabled) body.nextFetchAt = null;
+  // An admin decision on a catalog source is final: the scheduled verification no longer toggles it.
+  if (body.enabled !== undefined || body.rightsMode !== undefined) body.autoManaged = false;
   source.set({ ...body, updatedBy: req.user!.id });
   try {
     await source.save();
@@ -291,7 +314,16 @@ export async function sourceLogs(req: Request, res: Response) {
 
 export async function getSettings(_req: Request, res: Response) {
   const settings = await getAutomationSettings();
-  sendSuccess(res, { settings, providers: listProviders(), usage: await usageSnapshot(settings) });
+  sendSuccess(res, {
+    settings,
+    providers: listProviders(),
+    usage: await usageSnapshot(settings),
+    imageUsage: await imageUsageSnapshot(settings),
+    imageProviders: {
+      ai: (['openrouter', 'openai'] as const).map((p) => ({ provider: p, configured: aiImageProviderConfigured(p), defaultModel: defaultImageModel(p), envVar: p === 'openai' ? 'OPENAI_API_KEY' : 'OPENROUTER_API_KEY' })),
+      licensed: (['wikimedia', 'pexels', 'pixabay'] as const).map((p) => ({ provider: p, configured: licensedProviderConfigured(p), envVar: p === 'wikimedia' ? '' : p === 'pexels' ? 'PEXELS_API_KEY' : 'PIXABAY_API_KEY' })),
+    },
+  });
 }
 
 export async function updateSettings(req: Request, res: Response) {
@@ -366,4 +398,44 @@ export async function cronTick(req: Request, res: Response) {
 export async function logs(req: Request, res: Response) {
   const result = await listLogs((req.validatedQuery || {}) as Parameters<typeof listLogs>[0]);
   sendSuccess(res, result.items, 200, { pagination: result.pagination });
+}
+
+/* ---------------- official source catalog ---------------- */
+
+export async function catalog(_req: Request, res: Response) {
+  sendSuccess(res, await catalogStatus());
+}
+
+export async function syncSourceCatalog(req: Request, res: Response) {
+  const rows = await syncCatalog({ keys: req.body?.keys, actorId: req.user!.id });
+  await recordAudit(req, 'news_source.catalog_sync', 'NewsSource', '', { created: rows.filter((r) => r.action === 'created').map((r) => r.key) });
+  sendSuccess(res, rows);
+}
+
+/* ---------------- featured images ---------------- */
+
+export async function images(req: Request, res: Response) {
+  const result = await listImageAssets(req.validatedQuery || {});
+  sendSuccess(res, result.data, 200, { pagination: result.pagination });
+}
+
+export async function articleImages(req: Request, res: Response) {
+  const data = await ImageAssetModel.find({ article: id(req) }).sort({ createdAt: -1 }).limit(30).lean();
+  sendSuccess(res, data);
+}
+
+export async function generateArticleImage(req: Request, res: Response) {
+  const article = await ArticleModel.findById(id(req)).select('status').lean();
+  if (!article) throw ApiError.notFound('Article not found');
+  // Changing the picture of a live article needs the publish permission.
+  if (['published', 'scheduled'].includes(article.status) && !hasPermission(req.user!.permissions, 'articles.publish')) {
+    throw ApiError.forbidden('Changing the image of a published article needs the "Publish" permission.');
+  }
+  const outcome = await ensureFeaturedImage(id(req), { trigger: 'manual', mode: req.body?.mode || 'auto', actorId: req.user!.id });
+  if (outcome.status === 'not_applicable') throw new ApiError(400, outcome.message, 'NOT_APPLICABLE');
+  if (outcome.status === 'busy') throw new ApiError(409, outcome.message, 'IMAGE_BUSY');
+  await recordAudit(req, 'article.image_auto', 'Article', id(req), { status: outcome.status, kind: outcome.kind, provider: outcome.provider });
+  // The editor form must take over the new image, or its next save would put the old value back.
+  const fresh = await ArticleModel.findById(id(req)).select('featuredImage').lean();
+  sendSuccess(res, { ...outcome, featuredImage: fresh?.featuredImage || null });
 }

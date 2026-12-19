@@ -18,6 +18,7 @@ import { createArticle, updateArticle } from '../article.service';
 import { recordHistory, type WorkflowActor } from '../publish.service';
 import { generateJson, resolveProviderModel } from './aiProviders';
 import { raiseAlert } from './alerts';
+import { featuredImageAfterDraft } from './images';
 import { autoPublishAfterDraft, type AutoPublishDecision } from './autoPublish';
 import { checkClaims, type MaterialSource } from './factCheck';
 import { suggestInternalLinks } from './internalLinks';
@@ -63,7 +64,7 @@ Non-negotiable rules:
 11. Hindi structure: a strong lead paragraph (who/what/where/when) as the introduction, then short paragraphs; add 1-3 sub-headings only if the story is long enough; end with a brief conclusion or "what next" only when the sources support it. Never open with stock phrases such as "आपको बता दें", "गौरतलब है", "जानकारी के मुताबिक" or "In today's fast-paced world".
 12. Sensitivity: list EVERY sensitive topic that applies (politics/elections, crime, allegations, health or medical advice, finance or investment claims, communal/religious, national security, deaths/disasters/emergencies (disaster), court cases or legal accusations (legal), unverified viral claims (viral_claim)). When unsure, include it.
 13. List every important factual claim (names, designations, numbers, dates, places, official statements, allegations) in "claims" with the numbers of the sources that support it.
-14. Never describe, choose or invent images. Only suggest alt text and a caption for an image the newsroom will supply.
+14. Never choose, fetch or invent images. Only suggest alt text, a caption, a short brief and 2-4 neutral English search keywords (places, objects, institutions — never a person's name) so the system can look for a rights-cleared file photo.
 15. Reply with one valid JSON object only. No markdown fences.`;
 
 const OUTPUT_SHAPE = `{
@@ -86,7 +87,7 @@ const OUTPUT_SHAPE = `{
   "slug": "english-lowercase-hyphenated-slug",
   "tags": ["4-8 tags"],
   "sensitivity": ["every one that applies, of: politics, elections, crime, communal, health, finance, allegations, national_security, disaster, legal, viral_claim"],
-  "image": { "alt": "हिंदी alt text for a suitable newsroom image", "caption": "हिंदी कैप्शन (no facts beyond the article)", "brief": "what kind of image would fit, e.g. 'file photo of the district collectorate'" },
+  "image": { "alt": "हिंदी alt text for a suitable newsroom image", "caption": "हिंदी कैप्शन (no facts beyond the article)", "brief": "what kind of image would fit, e.g. 'file photo of the district collectorate'", "searchTerms": "2-4 English keywords, e.g. 'Bhopal collectorate building'" },
   "sufficientInformation": true,
   "claims": [{ "text": "key factual claim in the draft", "type": "confirmed | official_claim | allegation", "sources": [1] }],
   "missingInformation": ["facts the editor must find"],
@@ -137,7 +138,7 @@ const outputSchema = z.object({
   ),
   missingInformation: strList(20, 300),
   verificationNotes: strList(20, 300),
-  image: z.preprocess((v) => (v && typeof v === 'object' ? v : {}), z.object({ alt: str(300), caption: str(500), brief: str(300) })),
+  image: z.preprocess((v) => (v && typeof v === 'object' ? v : {}), z.object({ alt: str(300), caption: str(500), brief: str(300), searchTerms: str(120) })),
 });
 type DraftOutput = z.infer<typeof outputSchema>;
 
@@ -211,6 +212,8 @@ export async function processClaimedItem(item: NewsItemDocument): Promise<{ outc
   const outcome = await generateClaimedItem(item);
   if (outcome !== 'generated') return { outcome, autoPublish: null };
   const fresh = await NewsItemModel.findById(item._id).select('article').lean();
+  // Featured image (licensed photo / AI illustration) when enabled. Never throws; with no safe image the slot stays empty.
+  if (fresh?.article) await featuredImageAfterDraft(String(fresh.article));
   const autoPublish = fresh?.article ? await autoPublishAfterDraft(String(fresh.article)) : null;
   return { outcome, autoPublish };
 }

@@ -122,6 +122,17 @@ const newsSourceSchema = new Schema(
     lockedAt: { type: Date },
     totalItems: { type: Number, default: 0 },
 
+    /* --- Official source catalog (services/newsAutomation/sourceCatalog.ts) --- */
+    /** Stable key of the catalog entry this source came from (absent on sources added by hand). */
+    catalogKey: { type: String, trim: true, maxlength: 80 },
+    /**
+     * True while the system may switch this catalog source on/off by itself (after a passing / failing server-side
+     * verification). Any manual enable/disable by an admin sets it to false: from then on only the admin decides.
+     */
+    autoManaged: { type: Boolean, default: false },
+    /** Last scheduled verification of a catalog source from this server. */
+    lastVerifiedAt: { type: Date },
+
     createdBy: { type: Schema.Types.ObjectId, ref: 'User' },
     updatedBy: { type: Schema.Types.ObjectId, ref: 'User' },
   },
@@ -129,6 +140,7 @@ const newsSourceSchema = new Schema(
 );
 
 newsSourceSchema.index({ enabled: 1, nextFetchAt: 1 });
+newsSourceSchema.index({ catalogKey: 1 }, { unique: true, partialFilterExpression: { catalogKey: { $type: 'string' } } });
 newsSourceSchema.index({ feedUrl: 1 }, { unique: true });
 
 export type NewsSource = InferSchemaType<typeof newsSourceSchema>;
