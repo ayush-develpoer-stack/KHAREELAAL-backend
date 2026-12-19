@@ -76,6 +76,18 @@ export function sharedRun(text: string, sources: string[]): string {
   return '';
 }
 
+/**
+ * The text that goes live and so must be original: the Hindi article, plus the English version only when it
+ * is published without review (autoPublishEnglish). A hidden English draft naturally repeats English source
+ * phrases (official names, programme titles) and is never shown before an editor reviews it.
+ */
+export function publicTextsForOriginality(hi: { title: string; body: string }, en: { title: string; body: string }, autoPublishEnglish: boolean) {
+  return {
+    body: autoPublishEnglish ? `${hi.body}\n${en.body}` : hi.body,
+    titles: (autoPublishEnglish ? [hi.title, en.title] : [hi.title]).filter(Boolean),
+  };
+}
+
 function check(group: CheckGroup, key: string, label: string, passed: boolean, detail: string): AutoPublishCheck {
   return { group, key, label, passed, detail };
 }
@@ -129,8 +141,9 @@ export async function evaluateArticle(articleId: string, settings: AutomationSet
 
   /* ---- hard-block f: originality (copied wording or headline) ---- */
   const sourceTexts = members.map((m) => `${m.title}\n${m.description || ''}`);
-  const copied = sharedRun(`${hiBody}\n${enBody}`, sourceTexts);
-  const ownTitles = [normalizeTitle(article.title), normalizeTitle(en.title || '')].filter(Boolean);
+  const publicTexts = publicTextsForOriginality({ title: article.title, body: hiBody }, { title: en.title || '', body: enBody }, Boolean(settings.autoPublishEnglish));
+  const copied = sharedRun(publicTexts.body, sourceTexts);
+  const ownTitles = publicTexts.titles.map((t) => normalizeTitle(t)).filter(Boolean);
   const closest = Math.max(0, ...members.flatMap((m) => ownTitles.map((t) => titleSimilarity(t, normalizeTitle(m.title)))));
   const original = !copied && closest < HEADLINE_COPY_SIMILARITY;
   checks.push(

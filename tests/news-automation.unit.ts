@@ -148,6 +148,16 @@ async function main() {
   const { sharedRun } = await import('../src/services/newsAutomation/autoPublish');
   check('copy check: 8 words copied from a source are detected', sharedRun('नगर निगम ने बताया कि भोपाल के सभी 85 वार्डों में सफाई होगी', ['सूचना: नगर निगम ने बताया कि भोपाल के सभी 85 वार्डों में अभियान']) !== '');
   check('copy check: rephrased text passes', sharedRun('भोपाल के 85 वार्डों में दो सप्ताह तक सफाई अभियान चलेगा', ['नगर निगम ने बताया कि भोपाल के सभी 85 वार्डों में सफाई पखवाड़ा 14 दिन तक चलाया जाएगा']) === '');
+  {
+    const { publicTextsForOriginality } = await import('../src/services/newsAutomation/autoPublish');
+    const src = ['The Ministry of Tribal Affairs Government of India invites entries for the national folk song contest'];
+    const hi = { title: 'राष्ट्रीय लोक गीत प्रतियोगिता', body: 'जनजातीय कार्य मंत्रालय ने लोक गीत प्रतियोगिता के लिए प्रविष्टियाँ आमंत्रित की हैं' };
+    const en = { title: 'Folk song contest', body: 'The Ministry of Tribal Affairs Government of India invites entries for the contest' };
+    const hidden = publicTextsForOriginality(hi, en, false);
+    const shown = publicTextsForOriginality(hi, en, true);
+    check('originality: a hidden English draft repeating an official name is not counted', sharedRun(hidden.body, src) === '' && hidden.titles.length === 1);
+    check('originality: the English version is checked when it is published too', sharedRun(shown.body, src) !== '' && shown.titles.length === 2);
+  }
   check('allegations flagged', detectSensitivity('Minister accused of bribery in contract').includes('allegations'));
   check('religion flagged as communal', detectSensitivity('गुरुद्वारा परिसर में विवाद').includes('communal'));
   check('neutral story not flagged', detectSensitivity('नई ट्रेन का समय बदला').length === 0);
