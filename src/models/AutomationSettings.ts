@@ -59,24 +59,21 @@ const automationSettingsSchema = new Schema(
      */
     manualApprovalRequired: { type: Boolean, default: true, immutable: true },
 
-    /* --- Automatic website publishing of ordinary, low-risk stories (all additive; OFF by default) --- */
-    /** Master switch for automatic publishing. When off, drafts are still evaluated ("dry run") but never published. */
-    autoPublishEnabled: { type: Boolean, default: false },
-    /**
-     * Manual Approval Mode for eligible ordinary news. ON (default): an article that passes every check is
-     * only marked "ready to publish" and an editor publishes it. OFF: it is published automatically.
-     */
-    autoPublishManualApproval: { type: Boolean, default: true },
-    /** Categories whose stories may be published automatically. Empty = none (nothing is auto-published). */
+    /* --- FULL AUTO-PUBLISH (no editor) unless a hard-block applies; see services/newsAutomation/autoPublish.ts --- */
+    /** Kill switch "Auto-publish ON/OFF". ON (default): drafts that pass every rule go live. OFF: evaluated only. */
+    autoPublishEnabled: { type: Boolean, default: true },
+    /** Manual Approval Mode. OFF (default): eligible drafts are published. ON: they are only marked "ready". */
+    autoPublishManualApproval: { type: Boolean, default: false },
+    /** Legacy (no longer used by the rules: every category may be auto-published). Kept for old documents. */
     autoPublishCategories: [{ type: Schema.Types.ObjectId, ref: 'Category' }],
     /** Hard cap on automatically published articles per IST day. */
-    maxAutoPublishPerDay: { type: Number, min: 0, max: 100, default: 5 },
-    /** Minimum distinct rights-cleared sources (licensed / official) behind the story. */
-    autoPublishMinSources: { type: Number, min: 1, max: 5, default: 2 },
-    /** When true, a single official source (government / official release) satisfies the source requirement. */
+    maxAutoPublishPerDay: { type: Number, min: 0, max: 100, default: 40 },
+    /** Legacy (no longer used: one rights-cleared source link is required). */
+    autoPublishMinSources: { type: Number, min: 1, max: 5, default: 1 },
+    /** Legacy (no longer used). */
     autoPublishAllowSingleOfficial: { type: Boolean, default: true },
-    /** Minimum number of factual claims that the automated check matched to the cited sources. */
-    autoPublishMinClaims: { type: Number, min: 1, max: 10, default: 2 },
+    /** Legacy (no longer used: every claim must match the source text instead). */
+    autoPublishMinClaims: { type: Number, min: 1, max: 10, default: 1 },
     /** Also show the English version publicly when the article is auto-published (it is otherwise an unreviewed AI draft). */
     autoPublishEnglish: { type: Boolean, default: false },
 

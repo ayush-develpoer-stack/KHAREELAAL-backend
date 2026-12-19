@@ -151,6 +151,8 @@ export const imageListQuery = z.object({
   page: z.coerce.number().int().min(1).max(10000).optional(),
   limit: z.coerce.number().int().min(1).max(100).optional(),
 });
+/** Re-check automation drafts under the current auto-publish rules. apply=false (default) changes nothing. */
+export const recheckSchema = z.object({ apply: z.boolean().optional(), articleIds: z.array(objectId).max(500).optional() }).strict();
 export const catalogSyncSchema = z.object({ keys: z.array(z.string().trim().min(1).max(80)).max(200).optional() }).strict();
 
 export const itemListQuery = z.object({

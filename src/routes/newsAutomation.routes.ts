@@ -17,6 +17,7 @@ import {
   catalogSyncSchema,
   imageGenerateSchema,
   imageListQuery,
+  recheckSchema,
 } from '../validators/newsAutomation.validator';
 
 const router = Router();
@@ -62,5 +63,6 @@ router.put('/settings', requirePermission('automation.manage'), validate({ body:
 router.get('/usage', ctrl.usage);
 router.get('/logs', validate({ query: logsQuery }), ctrl.logs);
 router.post('/run', requirePermission('automation.manage'), ctrl.runNow);
+router.post('/auto-publish/recheck', requireAnyPermission('articles.review', 'automation.manage'), validate({ body: recheckSchema }), ctrl.recheckAutoPublish);
 
 export default router;

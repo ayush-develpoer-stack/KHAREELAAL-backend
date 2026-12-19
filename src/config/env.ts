@@ -109,6 +109,10 @@ const schema = z.object({
   SOCIAL_HTTP_TIMEOUT_MS: z.coerce.number().int().min(2000).max(120000).default(20000),
   /** Public website address used in social links (default: the first FRONTEND_URL). */
   PUBLIC_SITE_URL: optionalString,
+  /** Shared secret for the website's POST /api/revalidate (instant updates). Min 32 chars; unset = time-based refresh only. */
+  REVALIDATE_SECRET: optionalString,
+  /** Optional override of the revalidation endpoint (default: PUBLIC_SITE_URL + /api/revalidate). */
+  REVALIDATE_URL: optionalString,
 
   CLOUDINARY_CLOUD_NAME: optionalString,
   CLOUDINARY_API_KEY: optionalString,
@@ -184,6 +188,8 @@ export const env = {
   socialTokenSecret: raw.SOCIAL_TOKEN_SECRET && raw.SOCIAL_TOKEN_SECRET.length >= 32 ? raw.SOCIAL_TOKEN_SECRET : undefined,
   publicSiteUrl: (raw.PUBLIC_SITE_URL || splitOrigins(raw.FRONTEND_URL)[0] || 'http://localhost:3000').replace(/\/$/, ''),
   newsCronSecret: raw.NEWS_AUTOMATION_CRON_SECRET && raw.NEWS_AUTOMATION_CRON_SECRET.length >= 32 ? raw.NEWS_AUTOMATION_CRON_SECRET : undefined,
+  revalidateSecret: raw.REVALIDATE_SECRET && raw.REVALIDATE_SECRET.length >= 32 ? raw.REVALIDATE_SECRET : undefined,
+  revalidateUrl: (raw.REVALIDATE_URL || `${(raw.PUBLIC_SITE_URL || splitOrigins(raw.FRONTEND_URL)[0] || 'http://localhost:3000').replace(/\/$/, '')}/api/revalidate`).replace(/\/$/, ''),
   /**
    * Local-disk image storage: development (and tests that opt in) only, and only while Cloudinary is
    * not configured. Hard-off in production whatever the variable says.

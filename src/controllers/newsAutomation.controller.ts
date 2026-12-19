@@ -17,7 +17,7 @@ import { catalogStatus, syncCatalog } from '../services/newsAutomation/sourceCat
 import { socialOverview } from '../services/social/social.service';
 import { isFreeOpenRouterModel, providerAllowed } from '../services/freeAi';
 import { ImageAssetModel } from '../models';
-import { autoPublishedToday } from '../services/newsAutomation/autoPublish';
+import { autoPublishedToday, recheckDrafts } from '../services/newsAutomation/autoPublish';
 import { hasPermission } from '../services/rbac.service';
 import { getWorkerStatus, triggerCycle, triggerQueueSoon } from '../services/newsAutomation/worker';
 import { triggerSocialSoon } from '../services/social/social.service';
@@ -382,6 +382,19 @@ export async function usage(req: Request, res: Response) {
 }
 
 /* ---------------- worker ---------------- */
+
+/**
+ * Re-checks automation drafts under the current auto-publish rules (no AI call).
+ * Dry run by default; with apply=true the drafts that pass every rule are published (needs articles.publish).
+ */
+export async function recheckAutoPublish(req: Request, res: Response) {
+  const apply = req.body.apply === true;
+  if (apply && !hasPermission(req.user!.permissions, 'articles.publish')) throw ApiError.forbidden('Publishing re-checked drafts needs the publish permission.');
+  const results = await recheckDrafts({ dryRun: !apply, articleIds: req.body.articleIds });
+  const byDecision = results.reduce<Record<string, number>>((acc, r) => ({ ...acc, [r.decision]: (acc[r.decision] || 0) + 1 }), {});
+  if (apply) await recordAudit(req, 'news_automation.recheck', 'Article', '', { byDecision, count: results.length });
+  sendSuccess(res, { dryRun: !apply, total: results.length, byDecision, results });
+}
 
 export async function runNow(_req: Request, res: Response) {
   triggerCycle('manual');

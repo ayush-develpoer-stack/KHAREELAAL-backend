@@ -21,7 +21,7 @@ export const SENSITIVE_TOPICS = [
 ] as const;
 export type SensitiveTopic = (typeof SENSITIVE_TOPICS)[number];
 
-const KEYWORDS: Record<SensitiveTopic, { hi: string[]; en: string[] }> = {
+export const SENSITIVITY_KEYWORDS: Record<SensitiveTopic, { hi: string[]; en: string[] }> = {
   politics: {
     hi: ['चुनाव', 'भाजपा', 'कांग्रेस', 'मुख्यमंत्री', 'प्रधानमंत्री', 'विधायक', 'सांसद', 'मंत्री', 'विपक्ष', 'राजनीति', 'पार्टी', 'मतदान', 'विधानसभा', 'लोकसभा'],
     en: ['election', 'bjp', 'congress', 'chief minister', 'prime minister', 'mla', 'minister', 'opposition', 'politics', 'political', 'party', 'poll', 'assembly', 'lok sabha', 'parliament'],
@@ -71,7 +71,7 @@ const KEYWORDS: Record<SensitiveTopic, { hi: string[]; en: string[] }> = {
 export function detectSensitivity(text: string): SensitiveTopic[] {
   const lower = text.toLowerCase();
   return SENSITIVE_TOPICS.filter((topic) => {
-    const { hi, en } = KEYWORDS[topic];
+    const { hi, en } = SENSITIVITY_KEYWORDS[topic];
     return hi.some((w) => lower.includes(w)) || en.some((w) => new RegExp(`\\b${w.replace(/ /g, '\\s+')}\\b`, 'i').test(lower));
   });
 }

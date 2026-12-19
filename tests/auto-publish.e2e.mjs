@@ -94,8 +94,8 @@ async function main() {
   console.log('\nDefaults and settings safety');
   const s0 = (await admin.call('GET', `${NA}/settings`)).json?.data?.settings;
   check(
-    'defaults: auto-publishing OFF, manual approval ON, no categories, sensitive review ON',
-    s0 && s0.autoPublishEnabled === false && s0.autoPublishManualApproval === true && (s0.autoPublishCategories || []).length === 0 && s0.manualApprovalRequired === true && s0.autoPublishEnglish === false,
+    'defaults: auto-publish ON (kill switch), manual approval OFF, 40/day, English hidden, sensitive review locked',
+    s0 && s0.autoPublishEnabled === true && s0.autoPublishManualApproval === false && s0.maxAutoPublishPerDay === 40 && s0.manualApprovalRequired === true && s0.autoPublishEnglish === false,
     s0,
   );
   const lock = await admin.call('PUT', `${NA}/settings`, { body: { manualApprovalRequired: false } });
@@ -154,19 +154,19 @@ async function main() {
   const failedChecks = (a) => (a?.ai?.autoPublish?.checks || []).filter((c) => !c.passed).map((c) => c.key);
 
   /* ================= 3. Auto-publishing disabled = dry run ================= */
-  console.log('\nAuto-publishing switched off');
-  await admin.call('PUT', `${NA}/settings`, { body: { autoPublishCategories: [bhopal._id] } });
+  console.log('\nAuto-publishing switched off (kill switch)');
+  await admin.call('PUT', `${NA}/settings`, { body: { autoPublishEnabled: false } });
   const book = await generate('AUTOPUB_OK_book');
   check('AI draft generated: Hindi + English, slug, SEO, focus keyword, tags, sources', book.art && book.art.title && book.art.en?.title && book.art.slug && book.art.seoTitle && book.art.metaDescription && book.art.focusKeyword && book.art.tags?.length && book.art.sourceReferences?.length, book.error?.json || book.art?.ai?.autoPublish);
-  check('ordinary story passes every check but stays a draft (decision "off")', book.art?.status === 'draft' && book.art.ai.autoPublish.decision === 'off' && failedChecks(book.art).length === 0, { status: book.art?.status, ap: book.art?.ai?.autoPublish });
+  check('kill switch OFF: ordinary story passes every check but stays a draft (decision "off")', book.art?.status === 'draft' && book.art.ai.autoPublish.decision === 'off' && failedChecks(book.art).length === 0 && book.art.ai.autoPublish.reasons.some((r) => /kill switch/i.test(r)), { status: book.art?.status, ap: book.art?.ai?.autoPublish });
   check('fact check never says "verified" on its own', book.art?.ai?.verificationStatus === 'partially_verified', book.art?.ai?.verificationStatus);
 
   /* ================= 4. Evidence requirement and manual approval mode ================= */
   console.log('\nEvidence requirements and manual approval mode');
-  await admin.call('PUT', `${NA}/settings`, { body: { autoPublishEnabled: true, autoPublishManualApproval: true, autoPublishAllowSingleOfficial: false, autoPublishMinSources: 2 } });
+  await admin.call('PUT', `${NA}/settings`, { body: { autoPublishEnabled: true, autoPublishManualApproval: true } });
   const tree = await generate('AUTOPUB_OK_tree');
-  check('one source when two are required → held for an editor', tree.art?.status === 'draft' && tree.art.ai.autoPublish.decision === 'held' && failedChecks(tree.art).includes('source_evidence'), tree.art?.ai?.autoPublish);
-  await admin.call('PUT', `${NA}/settings`, { body: { autoPublishAllowSingleOfficial: true } });
+  const treeLink = (tree.art?.ai?.autoPublish?.checks || []).find((c) => c.key === 'source_link');
+  check('one rights-cleared source link is enough (no two-source rule) → eligible', tree.art?.status === 'draft' && tree.art.ai.autoPublish.decision === 'ready' && treeLink?.passed === true && failedChecks(tree.art).length === 0, tree.art?.ai?.autoPublish);
   const sports = await generate('AUTOPUB_OK_sports');
   check('manual approval mode ON → eligible article marked "ready", not published', sports.art?.status === 'draft' && sports.art.ai.autoPublish.decision === 'ready', sports.art?.ai?.autoPublish);
 
@@ -192,11 +192,11 @@ async function main() {
   /* ================= 6. Sensitive, unsupported, copied and duplicate stories ================= */
   console.log('\nSafeguards');
   const crime = await generate('AUTOPUB_SENS_crime');
-  check('sensitive (crime) story held for manual review, not published', crime.art?.status === 'draft' && crime.art.ai.autoPublish.decision === 'held' && failedChecks(crime.art).includes('not_sensitive'), crime.art?.ai?.autoPublish);
+  check('crime news from the police (no allegation, claims matched) is not a hard-block → published', crime.art?.status === 'published' && crime.art.ai.autoPublish.decision === 'published' && failedChecks(crime.art).length === 0, crime.art?.ai?.autoPublish);
   const art = await generate('AUTOPUB_UNSUP_art');
-  check('claim not found in the sources → held (never auto-published)', art.art?.status === 'draft' && art.art.ai.autoPublish.decision === 'held' && failedChecks(art.art).includes('claims_supported'), art.art?.ai?.autoPublish);
+  check('claim not found in the sources → held (hard-block d) with a reason', art.art?.status === 'draft' && art.art.ai.autoPublish.decision === 'held' && failedChecks(art.art).includes('hb_fact_check') && art.art.ai.autoPublish.reasons.length > 0, art.art?.ai?.autoPublish);
   const clean = await generate('AUTOPUB_COPY_clean');
-  check('wording copied from a source → rejected by quality checks', clean.art?.status === 'draft' && clean.art.ai.autoPublish.decision === 'quality_rejected' && failedChecks(clean.art).includes('original_wording'), clean.art?.ai?.autoPublish);
+  check('wording copied from a source → held (hard-block f: originality)', clean.art?.status === 'draft' && clean.art.ai.autoPublish.decision === 'held' && failedChecks(clean.art).includes('hb_originality'), clean.art?.ai?.autoPublish);
   const dupLib = await generate('AUTOPUB_DUP_library');
   check('same story as a published article → not published (duplicate)', dupLib.art?.status === 'draft' && dupLib.art.ai.autoPublish.decision === 'quality_rejected' && failedChecks(dupLib.art).includes('no_duplicate'), dupLib.art?.ai?.autoPublish);
 
@@ -204,7 +204,7 @@ async function main() {
   console.log('\nDaily cap and pause');
   await admin.call('PUT', `${NA}/settings`, { body: { maxAutoPublishPerDay: 1 } });
   const museum = await generate('AUTOPUB_OK_museum');
-  check('daily auto-publishing limit reached → waits for an editor', museum.art?.status === 'draft' && museum.art.ai.autoPublish.decision === 'ready' && museum.art.ai.autoPublish.reasons.some((r) => /daily auto-publishing limit/i.test(r)), museum.art?.ai?.autoPublish);
+  check('daily auto-publishing limit reached → waits for an editor', museum.art?.status === 'draft' && museum.art.ai.autoPublish.decision === 'ready' && museum.art.ai.autoPublish.reasons.some((r) => /daily auto-publish(ing)? limit/i.test(r)), museum.art?.ai?.autoPublish);
   await admin.call('PUT', `${NA}/settings`, { body: { maxAutoPublishPerDay: 5, paused: true } });
   const before = book.art.ai.autoPublish.checkedAt;
   const regen = await admin.call('POST', `${NA}/items/${book.item._id}/regenerate`, { body: {} });
@@ -215,12 +215,30 @@ async function main() {
   check('"Pause all automation" stops automatic publishing', regen.status < 300 && book2?.status === 'draft' && book2.ai.autoPublish.decision === 'off' && book2.ai.autoPublish.reasons.some((r) => /paused/i.test(r)), { regen: regen.status, ap: book2?.ai?.autoPublish });
   await admin.call('PUT', `${NA}/settings`, { body: { paused: false } });
 
+  /* ================= 7a. Re-check of held drafts under the current rules ================= */
+  console.log('\nRe-check (dry run, kill switch, apply, unpublish)');
+  const RC = `${NA}/auto-publish/recheck`;
+  const dry = await admin.call('POST', RC, { body: { articleIds: [String(book.art._id)] } });
+  const bookAfterDry = await db.collection('articles').findOne({ _id: book.art._id });
+  check('re-check dry run: would publish, but writes nothing', dry.json?.data?.dryRun === true && dry.json.data.results?.[0]?.decision === 'published' && bookAfterDry.status === 'draft', dry.json?.data);
+  await admin.call('PUT', `${NA}/settings`, { body: { autoPublishEnabled: false } });
+  const dryOff = await admin.call('POST', RC, { body: { articleIds: [String(book.art._id)] } });
+  check('kill switch OFF → re-check reports "off"', dryOff.json?.data?.results?.[0]?.decision === 'off', dryOff.json?.data);
+  await admin.call('PUT', `${NA}/settings`, { body: { autoPublishEnabled: true } });
+  const edApply = await editor.call('POST', RC, { body: { apply: true, articleIds: [String(museum.art._id)] } });
+  check('editor cannot publish through the re-check (403)', edApply.status === 403, edApply.status);
+  const apply = await admin.call('POST', RC, { body: { apply: true, articleIds: [String(museum.art._id)] } });
+  const museumPub = await db.collection('articles').findOne({ _id: museum.art._id });
+  const museumHist = await db.collection('articlehistories').find({ article: museum.art._id, action: 'auto_published' }).toArray();
+  check('re-check apply publishes an eligible draft with "published after re-check" in its history', apply.json?.data?.byDecision?.published === 1 && museumPub.status === 'published' && museumHist.some((h) => /re-check/i.test(h.note || h.meta?.note || '')), { apply: apply.json?.data?.byDecision, hist: museumHist });
+  const unpub = await admin.call('POST', `/api/articles/${museum.art._id}/unpublish`);
+  const museumUn = await db.collection('articles').findOne({ _id: museum.art._id });
+  check('1-click unpublish takes the auto-published article off the site', unpub.status === 200 && museumUn.status !== 'published', { status: unpub.status, now: museumUn.status });
+
   /* ================= 7b. Routine public notices: AI-only "politics" label ================= */
   console.log('\nRoutine public notices (approved official catalog source)');
   // Manual approval ON here: an eligible notice becomes "ready" (never published by this test).
-  // National notices are filed under "भारत" by the geography rules: allow it for this section only.
-  const india = cats.find((c) => c.name === 'भारत');
-  await admin.call('PUT', `${NA}/settings`, { body: { autoPublishManualApproval: true, autoPublishCategories: [bhopal._id, ...(india ? [india._id] : [])] } });
+  await admin.call('PUT', `${NA}/settings`, { body: { autoPublishManualApproval: true } });
   const mkSource = async (name, path) => (await admin.call('POST', `${NA}/sources`, { body: { name: `${name} ${u}`, type: 'rss', feedUrl: `${STUB}${path}`, rightsMode: 'official_public', trustLevel: 'official', priority: 6, defaultCategory: bhopal?._id, enabled: false, attributionName: name } })).json?.data?._id;
   const myGovId = await mkSource('MyGov (stub)', '/feeds/mygov-notices.xml');
   const plainId = await mkSource('District notices (stub)', '/feeds/plain-notices.xml');
@@ -239,34 +257,31 @@ async function main() {
       const x = await db.collection('articles').findOne({ 'ai.newsItem': item._id });
       return x?.ai?.autoPublish?.decision ? x : null;
     }, 40_000);
-    return { item, art: a, sens: a?.ai?.autoPublish?.checks?.find((c) => c.key === 'not_sensitive') };
+    return { item, art: a };
   };
   const poster = await genNotice('AUTOPUB_NOTICE_poster');
-  check('MyGov contest: AI-only "politics" label set aside, sensitivity check passes', poster.sens?.passed === true && /AI-only "politics" label set aside/.test(poster.sens.detail), poster.sens || poster.error);
-  check('MyGov contest still has to pass every evidence and quality rule (eligible → "ready", not published)', poster.art?.status === 'draft' && poster.art.ai.autoPublish.decision === 'ready' && failedChecks(poster.art).length === 0, { decision: poster.art?.ai?.autoPublish?.decision, failed: (poster.art?.ai?.autoPublish?.checks || []).filter((c) => !c.passed) });
-  check('the AI label itself is kept on the record (audit)', (poster.art?.ai?.sensitivity || []).includes('politics'), poster.art?.ai?.sensitivity);
   const quiz = await genNotice('AUTOPUB_NOTICE_quiz');
-  check('MyGov quiz labelled politics + health: health still holds it for an editor', quiz.art?.ai?.autoPublish?.decision === 'held' && quiz.sens?.passed === false && /health/.test(quiz.sens.detail) && !/Sensitive: [^.]*politics/.test(quiz.sens.detail), quiz.sens);
-  check('fact check: exempt contest "partially_verified" (claims matched); quiz with health stays "needs_review"', poster.art?.ai?.verificationStatus === 'partially_verified' && quiz.art?.ai?.verificationStatus === 'needs_review', [poster.art?.ai?.verificationStatus, quiz.art?.ai?.verificationStatus]);
   const mkb = await genNotice('AUTOPUB_NOTICE_mkb');
-  check('MyGov "MKB" (Mann Ki Baat) notice stays in review (political marker)', mkb.art?.ai?.autoPublish?.decision === 'held' && mkb.sens?.passed === false && /politics/.test(mkb.sens.detail), mkb.sens);
   const essay = await genNotice('AUTOPUB_NOTICE_essay');
-  check('same kind of contest from a non-catalog official source stays in review', essay.art?.ai?.autoPublish?.decision === 'held' && essay.sens?.passed === false && /politics/.test(essay.sens.detail), essay.sens);
-  check('no routine notice was published by the automation', [poster, quiz, mkb, essay].every((n) => n.art?.status === 'draft'));
-  await admin.call('PUT', `${NA}/settings`, { body: { autoPublishManualApproval: false, autoPublishCategories: [bhopal._id] } });
+  const notices = { poster, quiz, mkb, essay };
+  check('AI-only "politics"/"health" labels are not hard-blocks: all 4 notices eligible ("ready" in manual-approval mode)', Object.values(notices).every((n) => n.art?.ai?.autoPublish?.decision === 'ready' && failedChecks(n.art).length === 0), Object.fromEntries(Object.entries(notices).map(([k, n]) => [k, { decision: n.art?.ai?.autoPublish?.decision, failed: failedChecks(n.art), error: n.error }])));
+  check('the AI labels themselves are kept on the record (audit)', (poster.art?.ai?.sensitivity || []).includes('politics') && (quiz.art?.ai?.sensitivity || []).includes('health'), [poster.art?.ai?.sensitivity, quiz.art?.ai?.sensitivity]);
+  check('fact check: exempt contest "partially_verified" (claims matched); quiz with health stays "needs_review"', poster.art?.ai?.verificationStatus === 'partially_verified' && quiz.art?.ai?.verificationStatus === 'needs_review', [poster.art?.ai?.verificationStatus, quiz.art?.ai?.verificationStatus]);
+  check('no routine notice was published by the automation in manual-approval mode', Object.values(notices).every((n) => n.art?.status === 'draft'));
+  await admin.call('PUT', `${NA}/settings`, { body: { autoPublishManualApproval: false } });
 
   /* ================= 8. Logs, stats and audit ================= */
   console.log('\nLogs and audit');
   const t0 = new Date();
-  const queuedAgain = await db.collection('newsitems').updateOne({ _id: crime.item._id }, { $set: { status: 'queued', attempts: 0 }, $unset: { nextAttemptAt: '' } });
-  await db.collection('articles').updateOne({ _id: crime.art._id }, { $unset: { 'ai.autoPublish': '' } });
+  const queuedAgain = await db.collection('newsitems').updateOne({ _id: art.item._id }, { $set: { status: 'queued', attempts: 0 }, $unset: { nextAttemptAt: '' } });
+  await db.collection('articles').updateOne({ _id: art.art._id }, { $unset: { 'ai.autoPublish': '' } });
   void queuedAgain;
   await admin.call('POST', `${NA}/run`);
   const runLog = await waitFor(() => db.collection('automationrunlogs').findOne({ createdAt: { $gte: t0 }, heldForReview: { $gte: 1 } }), 40_000);
   check('worker run log counts auto-publishing decisions', Boolean(runLog), await db.collection('automationrunlogs').find({ createdAt: { $gte: t0 } }).toArray());
   const ov = await admin.call('GET', `${NA}/overview`);
   const st = ov.json?.data?.stats;
-  check('dashboard: auto-published, ready, held and quality-rejected counts', st && st.autoPublishedToday >= 1 && st.readyToPublish >= 2 && st.heldForReview >= 2 && st.qualityRejected >= 2 && ov.json.data.settings.autoPublishedToday >= 1, st);
+  check('dashboard: auto-published, ready, held and quality-rejected counts', st && st.autoPublishedToday >= 1 && st.readyToPublish >= 2 && st.heldForReview >= 2 && st.qualityRejected >= 1 && ov.json.data.settings.autoPublishedToday >= 1, st);
   const filtered = await admin.call('GET', `${NA}/items?autoPublish=published`);
   check('story list filter by auto-publishing decision', filtered.json?.data?.some((i) => String(i._id) === String(lib.item._id)) && filtered.json.data.every((i) => i.art?.ai?.autoPublish?.decision === 'published'), filtered.json?.data?.length);
   const audit = await db.collection('auditlogs').find({ action: 'news_automation.settings', 'meta.autoPublish': { $exists: true } }).toArray();
@@ -274,7 +289,7 @@ async function main() {
 
   /* ================= 9. Social compatibility ================= */
   console.log('\nSocial media compatibility');
-  const draftIds = [book, tree, sports, crime, art, clean, dupLib, museum].map((x) => x.art?._id).filter(Boolean);
+  const draftIds = [book, tree, sports, art, clean, dupLib].map((x) => x.art?._id).filter(Boolean);
   check('no social post for any article that is not published', (await db.collection('socialposts').countDocuments({ article: { $in: draftIds } })) === 0);
   if (socialActive) {
     const libPosts = await waitFor(async () => {

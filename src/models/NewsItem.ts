@@ -41,6 +41,8 @@ const newsItemSchema = new Schema(
     rightsMode: { type: String, enum: SOURCE_RIGHTS, required: true },
     trustLevel: { type: String, enum: SOURCE_TRUST, default: 'medium' },
     priority: { type: Number, default: 5 },
+    /** Auto-queue priority (breaking 300 > trending 200 > local 100 > rest 0); see hardBlocks.queueRank. */
+    queueRank: { type: Number, default: 0 },
     language: { type: String, enum: ['hi', 'en'], default: 'hi' },
 
     guid: { type: String, trim: true, maxlength: 2048, default: '' },
@@ -87,6 +89,7 @@ const newsItemSchema = new Schema(
 
 newsItemSchema.index({ normalizedUrl: 1 }, { unique: true, name: 'unique_normalized_url' });
 newsItemSchema.index({ status: 1, priority: -1, createdAt: -1 });
+newsItemSchema.index({ status: 1, queueRank: -1, sourcePublishedAt: -1 });
 newsItemSchema.index({ createdAt: -1 });
 newsItemSchema.index({ cluster: 1, createdAt: -1 });
 // One article per item, enforced by the database as well as by the claim logic.

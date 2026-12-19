@@ -146,22 +146,22 @@ type DraftOutput = z.infer<typeof outputSchema>;
 
 /* ---------------- claiming (one worker per item) ---------------- */
 
-/** Atomically claims the next queued item whose retry time has come (or one whose worker died). */
+/**
+ * Atomically claims the next queued item whose retry time has come (or one whose worker died).
+ * Order: stories an editor asked for first (oldest request first), then the automatic queue by priority
+ * (breaking > trending > local > rest; see hardBlocks.queueRank), newest first within a group.
+ */
 export async function claimNextQueued(): Promise<NewsItemDocument | null> {
   const now = new Date();
-  return NewsItemModel.findOneAndUpdate(
-    {
-      $or: [
-        { status: 'queued', $or: [{ nextAttemptAt: { $exists: false } }, { nextAttemptAt: null }, { nextAttemptAt: { $lte: now } }] },
-        { status: 'generating', lockedAt: { $lte: new Date(now.getTime() - ITEM_LOCK_MS) } },
-      ],
-    },
-    { $set: { status: 'generating', lockedBy: WORKER_ID, lockedAt: now }, $inc: { attempts: 1 } },
-    { sort: { priority: -1, createdAt: 1 }, new: true },
-  );
+  const due: Record<string, any> = { status: 'queued', $or: [{ nextAttemptAt: { $exists: false } }, { nextAttemptAt: null }, { nextAttemptAt: { $lte: now } }] };
+  const claim: Record<string, any> = { $set: { status: 'generating', lockedBy: WORKER_ID, lockedAt: now }, $inc: { attempts: 1 } };
+  const stale = await NewsItemModel.findOneAndUpdate({ status: 'generating', lockedAt: { $lte: new Date(now.getTime() - ITEM_LOCK_MS) } }, claim, { sort: { lockedAt: 1 }, new: true });
+  if (stale) return stale;
+  const requested = await NewsItemModel.findOneAndUpdate({ ...due, requestedBy: { $exists: true, $ne: null } }, claim, { sort: { updatedAt: 1 }, new: true });
+  if (requested) return requested;
+  return NewsItemModel.findOneAndUpdate(due, claim, { sort: { queueRank: -1, sourcePublishedAt: -1, createdAt: -1 }, new: true });
 }
 
-/** Puts a story in the generation queue (manual "Generate"/"Regenerate"/"Retry", or the auto-drafter). */
 export async function queueItem(itemId: string, opts: { requestedBy?: string; editorNotes?: string; regenerate?: boolean } = {}) {
   const item = await NewsItemModel.findById(itemId);
   if (!item) throw ApiError.notFound('Story not found');

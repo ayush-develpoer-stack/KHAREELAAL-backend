@@ -16,6 +16,7 @@ import { docToPlainText, type RichDoc } from '../utils/richText';
 import { notifyPermission, notifyUsers } from './notification.service';
 import { hasPermission, resolveRole } from './rbac.service';
 import { onArticlePublished } from './social/social.service';
+import { revalidateArticle } from './revalidate.service';
 
 /**
  * Editorial workflow (state machine). Every transition:
@@ -334,6 +335,7 @@ export async function publishNow(id: string, actor: WorkflowActor, approveAiCont
   await transition(article, 'published', 'published', actor);
   await markSourceSubmissionPublished(article);
   onArticlePublished(article._id);
+  revalidateArticle(article._id, 'published');
   await notifyUsers([String(article.createdBy)], { type: 'article.published', title: 'Your article was published', message: article.title, link: link(article), article: String(article._id) }, actor.id);
   return article;
 }
@@ -406,6 +408,7 @@ export async function unpublish(id: string, actor: WorkflowActor, note = '') {
   if (article.status !== 'published') throw ApiError.conflict('Only published articles can be unpublished', 'NOT_PUBLISHED');
   // Stays approved, so it can go live again with one click.
   await transition(article, 'admin_approved', 'unpublished', actor, note);
+  revalidateArticle(article._id, 'unpublished');
   return article;
 }
 
@@ -413,9 +416,11 @@ export async function archive(id: string, actor: WorkflowActor) {
   need(actor, 'articles.publish');
   const article = await loadArticle(id);
   if (article.status === 'archived') throw ApiError.conflict('The article is already archived', 'ALREADY_ARCHIVED');
+  const wasLive = article.status === 'published';
   await cancelActiveJobs(id, 'Archived');
   article.scheduledAt = undefined;
   await transition(article, 'archived', 'archived', actor);
+  if (wasLive) revalidateArticle(article._id, 'archived');
   return article;
 }
 
@@ -430,8 +435,11 @@ export async function restore(id: string, actor: WorkflowActor) {
 export async function deleteArticle(id: string) {
   const article = await ArticleModel.findById(id);
   if (!article) throw ApiError.notFound('Article not found');
+  const wasLive = article.status === 'published';
+  const slug = article.slug;
   await cancelActiveJobs(id, 'Article deleted');
   await article.deleteOne();
+  if (wasLive) revalidateArticle(id, 'deleted', [slug]);
   await ArticleHistoryModel.deleteMany({ article: id });
 }
 
@@ -470,6 +478,7 @@ export async function executePublishJob(job: ScheduledJobDocument): Promise<'pub
     await recordHistory(article._id, 'published', null, { from: 'scheduled', to: 'published', note: 'Published as scheduled' });
     await markSourceSubmissionPublished(article);
     onArticlePublished(article._id);
+    revalidateArticle(article._id, 'scheduled publish');
     await notifyUsers([String(article.createdBy)], { type: 'article.published', title: 'Your scheduled article was published', message: article.title, link: link(article), article: String(article._id) });
     return 'published';
   }

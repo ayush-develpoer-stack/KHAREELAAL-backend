@@ -186,6 +186,78 @@ async function main() {
     check('not exempt: rally / campaign wording', !ex({ sources: [myGov('Rally poster competition')], articleText: 'रैली के पोस्टर।' }).exempt);
     check('not exempt: voting appeal', !ex({ sources: [myGov('Slogan contest', 'Encourage every voter to vote.')], articleText: 'मतदाता जागरूकता नारा प्रतियोगिता।' }).exempt);
     check('political markers detected', politicalMarkers('Mann Ki Baat episode').length > 0 && politicalMarkers('पार्टी नेता की रैली').length > 0 && politicalMarkers('Photo contest for students').length === 0);
+    // FULL AUTO-PUBLISH hard-blocks (a–e, g), quality number match, queue priority
+    {
+      const hb = await import('../src/services/newsAutomation/hardBlocks');
+      const official = [{ trustLevel: 'official', rightsMode: 'official_public', title: 'Police press note', description: '' }];
+      const licensed = [{ trustLevel: 'medium', rightsMode: 'licensed', title: 'Global Voices story', description: '' }];
+      const ok = [{ text: 'a', type: 'official_claim', check: 'supported' }, { text: 'b', type: 'official_claim', check: 'supported' }];
+      const base = (o: Partial<Parameters<typeof hb.evaluateHardBlocks>[0]> = {}) => ({ hiText: '', enText: '', claims: ok, aiSensitivity: [], sources: official, conflicts: 0, sufficientInformation: true, ...o });
+      const passes = (c: { passed: boolean }) => c.passed;
+      // (a) allegations
+      check('(a) allegation from a non-official source is held', !hb.checkAllegations(base({ hiText: 'ठेकेदार पर रिश्वत लेने का आरोप लगा', sources: licensed })).passed);
+      check('(a) allegation claim type is held when a claim is unmatched', !hb.checkAllegations(base({ claims: [{ text: 'x', type: 'allegation', check: 'unsupported' }] })).passed);
+      check('(a) official source (police) whose text matches every claim may publish', passes(hb.checkAllegations(base({ hiText: 'पुलिस के अनुसार आरोपी को गिरफ्तार किया गया', claims: [{ text: 'आरोपी गिरफ्तार', type: 'allegation', check: 'supported' }] }))));
+      check('(a) official source but an unmatched claim is held', !hb.checkAllegations(base({ hiText: 'कथित घोटाले में अधिकारी', claims: [{ text: 'x', type: 'official_claim', check: 'unsupported' }] })).passed);
+      check('(a) ordinary story without allegations passes', passes(hb.checkAllegations(base({ hiText: 'भोपाल में नया पुस्तकालय खुला', sources: licensed }))));
+      // (b) communal / religious tension
+      check('(b) explicit communal riot is held', !hb.checkCommunalTension(base({ hiText: 'शहर में सांप्रदायिक दंगा, कर्फ्यू लगाया गया' })).passed);
+      check('(b) religion + tension (stone pelting at a procession) is held', !hb.checkCommunalTension(base({ hiText: 'जुलूस के दौरान पथराव, इलाके में तनाव' })).passed);
+      check('(b) English mosque clash is held', !hb.checkCommunalTension(base({ enText: 'Clashes near a mosque after a dispute; police deployed' })).passed);
+      check('(b) plain temple news is NOT blocked', passes(hb.checkCommunalTension(base({ hiText: 'उज्जैन के महाकाल मंदिर में नए दर्शन मार्ग की शुरुआत' }))));
+      check('(b) festival news is NOT blocked', passes(hb.checkCommunalTension(base({ hiText: 'दिवाली पर बाजारों में रौनक, मंदिरों में विशेष पूजा', enText: 'Eid prayers held peacefully at the city mosque' }))));
+      check('(b) tension without a religious context is not communal', passes(hb.checkCommunalTension(base({ hiText: 'पानी को लेकर दो गांवों में विवाद' }))));
+      // (c) viral claims
+      check('(c) viral claim from a non-official source is held', !hb.checkViralClaim(base({ hiText: 'सोशल मीडिया पर वायरल दावा', sources: licensed })).passed);
+      check('(c) AI viral label on a non-official source is held', !hb.checkViralClaim(base({ aiSensitivity: ['viral_claim'], sources: licensed })).passed);
+      check('(c) viral claim addressed by an official source may publish', passes(hb.checkViralClaim(base({ hiText: 'वायरल संदेश फर्जी: सरकार', sources: official }))));
+      check('(c) no viral wording passes', passes(hb.checkViralClaim(base({ sources: licensed }))));
+      // (d) fact check
+      check('(d) [VERIFY] marker is held', !hb.checkFactCheck(base({ hiText: 'परियोजना की लागत [पुष्टि करें] है' })).passed);
+      check('(d) unmatched claim is held', !hb.checkFactCheck(base({ claims: [...ok, { text: 'c', check: 'unsupported' }] })).passed);
+      check('(d) partial claim match is held', !hb.checkFactCheck(base({ claims: [{ text: 'c', check: 'partial' }] })).passed);
+      check('(d) conflicting sources are held', !hb.checkFactCheck(base({ conflicts: 1 })).passed && !hb.checkFactCheck(base({ verificationStatus: 'conflicting' })).passed);
+      check('(d) AI "not enough information" is held', !hb.checkFactCheck(base({ sufficientInformation: false })).passed);
+      check('(d) no checkable claim is held', !hb.checkFactCheck(base({ claims: [] })).passed);
+      check('(d) every claim matched, no marker passes', passes(hb.checkFactCheck(base())));
+      // (e) elections
+      check('(e) exit-poll speculation is held (even from an official source)', !hb.checkElectionSpeculation(base({ hiText: 'एग्जिट पोल के अनुसार उपचुनाव में भाजपा आगे' })).passed);
+      check('(e) election result from a non-official source is held', !hb.checkElectionSpeculation(base({ hiText: 'उपचुनाव में मतगणना पूरी', sources: licensed })).passed);
+      check('(e) official (ECI) election schedule matching its source may publish', passes(hb.checkElectionSpeculation(base({ hiText: 'निर्वाचन आयोग ने उपचुनाव की तारीख घोषित की, मतदान 12 फरवरी को' }))));
+      check('(e) non-election story passes', passes(hb.checkElectionSpeculation(base({ hiText: 'नई ट्रेन का समय बदला', sources: licensed }))));
+      // (g) health advice
+      check('(g) medicine name + dosage is held', !hb.checkHealthAdvice(base({ hiText: 'बुखार में पैरासिटामोल की 500 मिलीग्राम की खुराक लें', sources: licensed })).passed);
+      check('(g) home remedy is held (even from an official source)', !hb.checkHealthAdvice(base({ hiText: 'सर्दी-जुकाम के लिए घरेलू नुस्खे और काढ़ा' })).passed);
+      check('(g) treatment advice is held', !hb.checkHealthAdvice(base({ enText: 'Doctors say this is how to treat diabetes at home; take this tablet daily', sources: licensed })).passed);
+      check('(g) official vaccination camp announcement may publish', passes(hb.checkHealthAdvice(base({ hiText: 'स्वास्थ्य विभाग शनिवार को टीकाकरण शिविर लगाएगा, बच्चों को पोलियो की खुराक दी जाएगी' }))));
+      check('(g) official hospital facility news may publish', passes(hb.checkHealthAdvice(base({ hiText: 'जिला अस्पताल में 50 नए बिस्तर और नई ओपीडी शुरू' }))));
+      check('(g) dosage news from a NON-official source is held', !hb.checkHealthAdvice(base({ hiText: 'टीकाकरण अभियान में बूस्टर डोज', sources: licensed })).passed);
+      check('(g) health news without advice passes', passes(hb.checkHealthAdvice(base({ hiText: 'शहर में डेंगू के 12 नए मामले, अस्पताल में भर्ती', sources: licensed }))));
+      check('(g) a shooting ("गोली") is not health advice', passes(hb.checkHealthAdvice(base({ hiText: 'बदमाशों ने गोली चलाई, पुलिस ने दो को पकड़ा', sources: licensed }))));
+      // Topics that are no longer hard-blocks: crime, finance, politics, national security, disaster
+      const plain = (t: string) => hb.evaluateHardBlocks(base({ hiText: t, sources: licensed, aiSensitivity: ['politics', 'finance', 'crime', 'national_security', 'disaster'] })).every(passes);
+      check('crime (police arrest, no allegation wording) is not a hard-block', plain('वाहन चोरी के मामले में तीन लोग पकड़े गए'));
+      check('finance / budget news is not a hard-block', plain('आरबीआई ने रेपो दर 6.5 प्रतिशत पर स्थिर रखी'));
+      check('politics (a minister inaugurates a project) is not a hard-block', plain('मुख्यमंत्री ने 250 करोड़ की जल परियोजना का शिलान्यास किया'));
+      check('national security / disaster wording is not a hard-block', plain('सेना ने बाढ़ प्रभावित इलाकों में बचाव अभियान चलाया'));
+      // Quality: numbers in headline / summary
+      check('numbers: all found in the source → none unmatched', hb.unmatchedNumbers('भोपाल में 300 सीटों का वाचनालय 15 जनवरी से', ['नगर निगम के अनुसार 300 सीटों वाला वाचनालय 15 जनवरी से खुलेगा']).length === 0);
+      check('numbers: an invented number is reported', JSON.stringify(hb.unmatchedNumbers('500 सीटों का वाचनालय', ['300 सीटों वाला वाचनालय'])) === '["500"]');
+      check('numbers: Devanagari digits and thousands separators match', hb.unmatchedNumbers('५,००० प्रतिभागी', ['5000 participants']).length === 0);
+      // Queue priority and age
+      check('priority: breaking > trending > local > rest', hb.queueRank({ topics: ['breaking'] }) > hb.queueRank({ distinctSources: 2 }) && hb.queueRank({ distinctSources: 2 }) > hb.queueRank({ locations: ['भोपाल'] }) && hb.queueRank({ locations: ['भोपाल'] }) > hb.queueRank({ topics: ['national'] }));
+      check('priority: MP state / city topics count as local', hb.queueRank({ topics: ['state'] }) === hb.QUEUE_RANK.local && hb.queueRank({ topics: ['city'] }) === hb.QUEUE_RANK.local);
+      const now = Date.now();
+      const order = hb.sortByQueuePriority([
+        { id: 'old-local', rank: 100, publishedAt: new Date(now - 5 * 3600_000) },
+        { id: 'rest', rank: 0, publishedAt: new Date(now - 600_000) },
+        { id: 'new-local', rank: 100, publishedAt: new Date(now - 3600_000) },
+        { id: 'breaking', rank: 300, publishedAt: new Date(now - 10 * 3600_000) },
+      ]).map((x) => x.id);
+      check('priority: sorted by rank, newest first within a rank', JSON.stringify(order) === '["breaking","new-local","old-local","rest"]', order);
+      check('age: news older than 72 hours is skipped for auto-drafting', hb.tooOldForAutoDraft(new Date(now - 73 * 3600_000), null) && !hb.tooOldForAutoDraft(new Date(now - 71 * 3600_000), null));
+      check('age: falls back to the collection date when the source date is missing', hb.tooOldForAutoDraft(null, new Date(now - 80 * 3600_000)) && !hb.tooOldForAutoDraft(null, new Date(now - 3600_000)));
+    }
     // The exemption is about politics only: other sensitive topics are still detected as before
     check('other topics unaffected: health still detected in a MyGov notice', detectSensitivity('Inviting Suggestions on drug use prevention in children; doctors and hospital staff').includes('health'));
   }

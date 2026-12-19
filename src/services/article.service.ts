@@ -1,4 +1,5 @@
 import { Types, type PipelineStage } from 'mongoose';
+import { revalidateArticle } from './revalidate.service';
 import {
   APPROVED_STATUSES,
   AUTHOR_EDITABLE_STATUSES,
@@ -498,12 +499,14 @@ export async function updateArticle(id: string, input: ArticleInput, actor: Work
   }
 
   await assertReferences(input);
+  const previousSlug = article.slug;
   const fields = await buildArticleFields(input, id);
   const contentChanged = ['title', 'subtitle', 'content', 'excerpt'].some((k) => k in fields);
   article.set({ ...fields, updatedBy: userId });
   if (article.status === 'published' && contentChanged) article.contentUpdatedAt = new Date();
   syncDerived(article);
   await article.save();
+  if (article.status === 'published') revalidateArticle(article._id, 'edited', previousSlug !== article.slug ? [previousSlug] : []);
 
   const last = await ArticleHistoryModel.findOne({ article: id }).sort({ createdAt: -1 }).select('action actor createdAt').lean();
   const recentSameEdit = last?.action === 'edited' && String(last.actor) === userId && Date.now() - new Date(last.createdAt as Date).getTime() < EDIT_HISTORY_WINDOW_MS;
