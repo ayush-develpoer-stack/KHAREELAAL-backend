@@ -467,6 +467,60 @@ async function main() {
     check('order: pins expire (breaking 24 h, featured/trending 72 h)', PIN_FRESH_HOURS.breaking === 24 && PIN_FRESH_HOURS.featured === 72 && PIN_FRESH_HOURS.trending === 72);
   }
 
+  {
+    console.log('\nPacing (spread the free daily AI calls over the day)');
+    const { planDrafting, spreadAllowance, publishStale, nextResetAt, SPREAD_BURST } = await import('../src/services/newsAutomation/pacing');
+    const dayStart = new Date('2026-12-20T00:00:00+05:30');
+    const at = (hhmm: string) => new Date(`2026-12-20T${hhmm}:00+05:30`);
+    const base = { dayStart, maxAiCallsPerCycle: 1, minMinutesBetweenPublishes: 30, spreadAcrossDay: true, maxPerDay: 40, usedToday: 0, lastAutoPublishAt: null as Date | null };
+    const p0 = planDrafting({ ...base, now: at('00:06') });
+    check('pacing: right after the reset only 1 call per cycle (not a burst of 40)', p0.slots === 1 && p0.reason === 'ok', p0);
+    const p1 = planDrafting({ ...base, maxAiCallsPerCycle: 2, now: at('00:06') });
+    check('pacing: calls per cycle is configurable (2)', p1.slots === 2, p1);
+    const p2 = planDrafting({ ...base, spreadAcrossDay: false, maxAiCallsPerCycle: 5, now: at('12:00'), usedToday: 39 });
+    check('pacing: never more than what is left of the daily limit', p2.slots === 1, p2);
+    const p3 = planDrafting({ ...base, now: at('15:00'), usedToday: 40 });
+    check('pacing: limit reached → no call, next draft after the 00:05 IST reset', p3.slots === 0 && p3.reason === 'daily_limit' && p3.nextDraftAt?.toISOString() === nextResetAt(dayStart).toISOString() && p3.nextDraftAt?.toISOString() === '2026-12-20T18:35:00.000Z', p3);
+    const p4 = planDrafting({ ...base, now: at('10:20'), usedToday: 10, lastAutoPublishAt: at('10:00') });
+    check('pacing: minimum gap after an auto-published article (30 min) blocks the next draft', p4.slots === 0 && p4.reason === 'min_gap' && p4.nextDraftAt?.getTime() === at('10:30').getTime(), p4);
+    const p5 = planDrafting({ ...base, now: at('10:31'), usedToday: 10, lastAutoPublishAt: at('10:00') });
+    check('pacing: after the gap the next draft may start', p5.slots === 1 && p5.reason === 'ok', p5);
+    const p6 = planDrafting({ ...base, minMinutesBetweenPublishes: 0, now: at('10:05'), usedToday: 10, lastAutoPublishAt: at('10:00') });
+    check('pacing: gap 0 = no minimum gap', p6.slots === 1, p6);
+    const p7 = planDrafting({ ...base, now: at('01:00'), usedToday: 3 });
+    check('pacing: spread — 3 calls by 01:00 is ahead of the even line (40/day): wait', p7.slots === 0 && p7.reason === 'spread' && Boolean(p7.nextDraftAt && p7.nextDraftAt > at('01:00') && p7.nextDraftAt < at('02:00')), p7);
+    const p7b = planDrafting({ ...base, now: p7.nextDraftAt!, usedToday: 3 });
+    check('pacing: spread — at the computed time the next call is allowed', p7b.slots === 1, p7b);
+    const p8 = planDrafting({ ...base, spreadAcrossDay: false, now: at('01:00'), usedToday: 3 });
+    check('pacing: spread can be switched off', p8.slots === 1, p8);
+    check('pacing: the spread line reaches the full limit by the end of the day', spreadAllowance(at('23:59'), dayStart, 40) >= 39 && spreadAllowance(at('00:05'), dayStart, 40) === SPREAD_BURST);
+    // A held/rejected draft does not count as a publish: with the same calls used, the next cycle may try the next story.
+    const p9 = planDrafting({ ...base, now: at('12:00'), usedToday: 20, lastAutoPublishAt: at('09:00') });
+    check('pacing: a held draft (no new publish) leaves the next cycle free to try the next story', p9.slots === 1 && p9.reason === 'ok', p9);
+    const p10 = planDrafting({ ...base, maxAiCallsPerCycle: 0, now: at('12:00') });
+    check('pacing: 0 calls per cycle switches automatic drafting off', p10.slots === 0 && p10.reason === 'disabled', p10);
+    // Expected volume: one call about every 36 minutes all day long.
+    let used = 0;
+    let lastPub: Date | null = null;
+    const hours = new Set<number>();
+    for (let t = at('00:05').getTime(); t < at('23:59').getTime(); t += 2 * 60_000) {
+      const plan = planDrafting({ ...base, now: new Date(t), usedToday: used, lastAutoPublishAt: lastPub });
+      if (plan.slots > 0) {
+        used += 1;
+        lastPub = new Date(t);
+        hours.add(new Date(t + 5.5 * 3600_000).getUTCHours());
+      }
+    }
+    check('pacing: simulated day (every draft published) uses ≤ 40 calls spread over ≥ 22 different hours', used <= 40 && used >= 30 && hours.size >= 22, { used, hours: hours.size });
+    console.log('\nMonitoring: publishStale');
+    const ps = (o: Partial<Parameters<typeof publishStale>[0]>) => publishStale({ now: at('15:00'), dayStart, lastAutoPublishAt: at('11:00'), limitReached: false, active: true, ...o });
+    check('monitor: no publish for 4 h while calls are left → stale', ps({}) === true);
+    check('monitor: publish 1 h ago → fine', ps({ lastAutoPublishAt: at('14:00') }) === false);
+    check('monitor: daily limit used up → not reported', ps({ limitReached: true }) === false);
+    check('monitor: within 3 h after the reset → not reported', ps({ now: at('02:00'), lastAutoPublishAt: null }) === false);
+    check('monitor: automation paused/off → not reported', ps({ active: false }) === false);
+  }
+
   console.log(`\n${passed} passed, ${failed} failed`);
   process.exit(failed ? 1 : 0);
 }

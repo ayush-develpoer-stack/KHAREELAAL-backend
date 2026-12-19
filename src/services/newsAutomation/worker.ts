@@ -1,12 +1,13 @@
 import { env } from '../../config/env';
 import { isDatabaseReady } from '../../config/db';
-import { AutomationCounterModel, AutomationLockModel, AutomationRunLogModel, NewsItemModel, NewsSourceModel } from '../../models';
+import { ArticleModel, AutomationCounterModel, AutomationLockModel, AutomationRunLogModel, NewsItemModel, NewsSourceModel } from '../../models';
 import { logger } from '../../utils/logger';
 import { fetchSource, WORKER_ID } from './fetcher';
 import { claimNextQueued, processClaimedItem } from './generator';
 import { purgeStaleItems } from './queries';
 import { raiseAlert } from './alerts';
-import { getAutomationSettings, istDay } from './settings';
+import { getAutomationSettings, istDay, istDayStart, type AutomationSettingsDoc } from './settings';
+import { planDrafting, publishStale, type PacingPlan } from './pacing';
 import { autoSyncCatalogIfNeeded, verifyCatalogSources } from './sourceCatalog';
 import { AUTO_DRAFT_MAX_AGE_HOURS, queueRank, sortByQueuePriority, tooOldForAutoDraft } from './hardBlocks';
 
@@ -29,6 +30,10 @@ const LEASE_MS = 10 * 60_000;
 const SOURCES_PER_CYCLE = 25;
 const FETCH_CONCURRENCY = 3;
 const GENERATIONS_PER_CYCLE_HARD_CAP = 10;
+/** The dashboard and the external monitor warn when no cycle ran for this long. */
+const CYCLE_STALE_MS = 60 * 60_000;
+/** Expected cadence of the external cron (cron-job.org) when the in-process timer is not running. */
+const EXTERNAL_CRON_MS = 30 * 60_000;
 
 let timer: NodeJS.Timeout | null = null;
 let inProcess = false;
@@ -89,9 +94,15 @@ async function mapLimit<T>(items: T[], limit: number, fn: (item: T) => Promise<v
 }
 
 /** Drains the generation queue (bounded). Separate from fetching so manual "Generate" works with auto-fetch off. */
-export async function processQueue(maxItems = GENERATIONS_PER_CYCLE_HARD_CAP, onEach?: () => Promise<void>): Promise<Record<string, number>> {
+export async function processQueue(
+  maxItems = GENERATIONS_PER_CYCLE_HARD_CAP,
+  onEach?: () => Promise<void>,
+  /** Stops before the next story when it returns true (pacing: the cycle's AI calls are used up). */
+  shouldStop?: () => Promise<boolean>,
+): Promise<Record<string, number>> {
   const counts: Record<string, number> = {};
   for (let n = 0; n < maxItems; n += 1) {
+    if (shouldStop && (await shouldStop())) break;
     const item = await claimNextQueued();
     if (!item) break;
     const { outcome, autoPublish } = await processClaimedItem(item);
@@ -100,6 +111,79 @@ export async function processQueue(maxItems = GENERATIONS_PER_CYCLE_HARD_CAP, on
     if (onEach) await onEach();
   }
   return counts;
+}
+
+/** AI calls counted against today's limit (every draft attempt, fallback and image-relevance call). */
+export async function aiCallsToday(): Promise<number> {
+  const c = await AutomationCounterModel.findOne({ key: `gen:${istDay()}` }).select('count').lean();
+  return c?.count || 0;
+}
+
+export async function lastAutoPublished() {
+  return ArticleModel.findOne({ status: 'published', 'ai.autoPublish.decision': 'published' })
+    .sort({ 'ai.autoPublish.publishedAt': -1, publishedAt: -1 })
+    .select('title slug publishedAt ai.autoPublish.publishedAt')
+    .lean();
+}
+
+/** How many automatic drafts the current cycle may make (see pacing.ts). */
+export async function currentPacing(settings: AutomationSettingsDoc, now = new Date(), opts: { manual?: boolean } = {}) {
+  const [usedToday, last] = await Promise.all([aiCallsToday(), lastAutoPublished()]);
+  const lastAt = (last as any)?.ai?.autoPublish?.publishedAt || last?.publishedAt || null;
+  const lastAutoPublishAt = lastAt ? new Date(lastAt) : null;
+  const plan: PacingPlan = planDrafting({
+    now,
+    dayStart: istDayStart(now),
+    maxAiCallsPerCycle: settings.maxAiCallsPerCycle ?? 1,
+    // An admin's "Fetch now" is not held back by the gap / spread (the daily limit and per-cycle cap still apply).
+    minMinutesBetweenPublishes: opts.manual ? 0 : (settings.minMinutesBetweenPublishes ?? 30),
+    spreadAcrossDay: opts.manual ? false : (settings.spreadAiCallsAcrossDay ?? true),
+    maxPerDay: settings.maxGenerationsPerDay,
+    usedToday,
+    lastAutoPublishAt,
+  });
+  return { plan, usedToday, lastAutoPublishAt, lastAutoPublishedTitle: last?.title || '', lastAutoPublishedSlug: (last as any)?.slug || '' };
+}
+
+/**
+ * Status for the external monitor and the dashboard: is the automation alive and publishing?
+ * Never contains secrets.
+ */
+export async function automationHealth(now = new Date()) {
+  const settings = await getAutomationSettings();
+  const [pacing, lock, queued] = await Promise.all([
+    currentPacing(settings, now),
+    AutomationLockModel.findOne({ key: 'news-worker' }).select('lastRunAt lastRunTrigger lastCronAt').lean(),
+    NewsItemModel.countDocuments({ status: 'queued' }),
+  ]);
+  const quotaPaused = Boolean(settings.aiQuotaPausedUntil && new Date(settings.aiQuotaPausedUntil) > now);
+  const limitReached = quotaPaused || pacing.usedToday >= settings.maxGenerationsPerDay;
+  const lastRunAt = lock?.lastRunAt ? new Date(lock.lastRunAt) : null;
+  const active = !settings.paused && settings.aiGenerationEnabled && settings.autoGenerateDrafts && settings.autoPublishEnabled && !settings.autoPublishManualApproval;
+  return {
+    lastCycleAt: lastRunAt,
+    lastCycleTrigger: lock?.lastRunTrigger || '',
+    lastCronAt: lock?.lastCronAt || null,
+    cycleStale: !lastRunAt || now.getTime() - lastRunAt.getTime() > CYCLE_STALE_MS,
+    nextExpectedCycleAt: lastRunAt ? new Date(Math.max(now.getTime(), lastRunAt.getTime() + (timer ? TICK_MS : EXTERNAL_CRON_MS))) : null,
+    lastAutoPublishAt: pacing.lastAutoPublishAt,
+    lastAutoPublishedTitle: pacing.lastAutoPublishedTitle,
+    aiCallsToday: pacing.usedToday,
+    maxAiCallsPerDay: settings.maxGenerationsPerDay,
+    limitReached,
+    quotaPausedUntil: quotaPaused ? settings.aiQuotaPausedUntil : null,
+    queueSize: queued,
+    pacing: {
+      reason: pacing.plan.reason,
+      slotsNow: pacing.plan.slots,
+      nextDraftAt: pacing.plan.nextDraftAt,
+      maxAiCallsPerCycle: settings.maxAiCallsPerCycle ?? 1,
+      minMinutesBetweenPublishes: settings.minMinutesBetweenPublishes ?? 30,
+      spreadAcrossDay: settings.spreadAiCallsAcrossDay ?? true,
+    },
+    active,
+    publishStale: publishStale({ now, dayStart: istDayStart(now), lastAutoPublishAt: pacing.lastAutoPublishAt, limitReached, active }),
+  };
 }
 
 async function writeRunLog(trigger: Trigger, startedAt: Date, summary: Record<string, any>, error = '') {
@@ -127,6 +211,8 @@ async function writeRunLog(trigger: Trigger, startedAt: Date, summary: Record<st
     readyForApproval: (gen.auto_ready || 0) + (gen.auto_off || 0),
     heldForReview: gen.auto_held || 0,
     qualityRejected: gen.auto_quality_rejected || 0,
+    aiCalls: Number(summary.aiCalls) || 0,
+    pacing: (summary.pacing as any)?.reason || '',
     note: summary.paused ? 'Automation is paused' : typeof summary.fetch === 'string' ? summary.fetch : '',
     error,
   }).catch((err) => logger.warn(`News automation: writing the run log failed: ${(err as Error).message}`));
@@ -192,7 +278,17 @@ export async function runCycle(trigger: Trigger): Promise<Record<string, unknown
       // Free AI allowance used up: no drafting until the reset (stories are kept and drafted later).
       const quotaPaused = Boolean(settings.aiQuotaPausedUntil && new Date(settings.aiQuotaPausedUntil) > new Date());
       if (quotaPaused) summary.aiQuotaPausedUntil = settings.aiQuotaPausedUntil;
-      if (!quotaPaused && settings.aiGenerationEnabled && settings.autoGenerateDrafts && settings.maxAutoGenerationsPerRun > 0) {
+      // Pacing: how many AI drafting calls this cycle may make (spreads the daily allowance over the day).
+      const pacing = await currentPacing(settings, new Date(), { manual: trigger === 'manual' });
+      const slots = quotaPaused ? 0 : pacing.plan.slots;
+      summary.pacing = { reason: quotaPaused ? 'quota_paused' : pacing.plan.reason, slots, used: pacing.usedToday, nextDraftAt: pacing.plan.nextDraftAt };
+      // Stories queued automatically but now older than 72 h are not drafted any more (editor requests are kept).
+      const freshCutoff = new Date(Date.now() - AUTO_DRAFT_MAX_AGE_HOURS * 3600_000);
+      await NewsItemModel.updateMany(
+        { status: 'queued', requestedBy: null, $or: [{ sourcePublishedAt: { $lt: freshCutoff } }, { sourcePublishedAt: null, createdAt: { $lt: freshCutoff } }] },
+        { $set: { status: 'new', nextAttemptAt: null, lastError: `Older than ${AUTO_DRAFT_MAX_AGE_HOURS} h: no longer drafted automatically.` } },
+      );
+      if (slots > 0 && settings.aiGenerationEnabled && settings.autoGenerateDrafts) {
         // Only recent stories (72 h); priority: breaking > trending (2+ sources) > local > rest, newest first.
         const cutoff = new Date(Date.now() - AUTO_DRAFT_MAX_AGE_HOURS * 3600_000);
         const filter: Record<string, unknown> = {
@@ -205,7 +301,7 @@ export async function runCycle(trigger: Trigger): Promise<Record<string, unknown
         if (topics.length) filter.topics = { $in: topics };
         const pool = await NewsItemModel.find(filter)
           .sort({ createdAt: -1 })
-          .limit(Math.max(50, settings.maxAutoGenerationsPerRun * 20))
+          .limit(100)
           .select('_id cluster topics locations sourcePublishedAt createdAt')
           .lean();
         const clusterIds = pool.map((p) => p.cluster || p._id);
@@ -218,7 +314,11 @@ export async function runCycle(trigger: Trigger): Promise<Record<string, unknown
           pool
             .filter((p) => !tooOldForAutoDraft(p.sourcePublishedAt, p.createdAt))
             .map((p) => ({ ...p, rank: queueRank({ topics: p.topics as string[], locations: p.locations as string[], distinctSources: distinct.get(String(p.cluster || p._id)) || 1 }), publishedAt: p.sourcePublishedAt })),
-        ).slice(0, settings.maxAutoGenerationsPerRun);
+        );
+        // Queue only what this cycle can draft: the order is re-decided every cycle, so the freshest
+        // breaking story always goes first instead of waiting behind an old backlog.
+        const waiting = await NewsItemModel.countDocuments({ status: 'queued', $or: [{ nextAttemptAt: null }, { nextAttemptAt: { $lte: new Date() } }] });
+        candidates.splice(Math.max(0, slots - waiting));
         let queued = 0;
         for (const c of candidates) {
           const r = await NewsItemModel.updateOne({ _id: c._id, status: 'new' }, { $set: { status: 'queued', lastError: '', attempts: 0, queueRank: c.rank } });
@@ -227,7 +327,13 @@ export async function runCycle(trigger: Trigger): Promise<Record<string, unknown
         summary.autoQueued = queued;
       }
       // 3. Generate queued drafts (lease renewed after each AI call)
-      if (settings.aiGenerationEnabled && !quotaPaused) summary.generation = await processQueue(Math.min(GENERATIONS_PER_CYCLE_HARD_CAP, Math.max(1, settings.maxAutoGenerationsPerRun + 3)), renewLease);
+      // A held or rejected draft does not use up the cycle: the loop goes on with the next story while
+      // the cycle still has AI calls left (one story can use 2 calls when the fallback model answers).
+      if (settings.aiGenerationEnabled && slots > 0) {
+        const startUsed = pacing.usedToday;
+        summary.generation = await processQueue(Math.min(GENERATIONS_PER_CYCLE_HARD_CAP, slots), renewLease, async () => (await aiCallsToday()) - startUsed >= slots);
+        summary.aiCalls = Math.max(0, (await aiCallsToday()) - startUsed);
+      }
       // 4. Housekeeping: untouched stories without a draft expire after 30 days.
       const purged = await purgeStaleItems();
       if (purged) summary.purged = purged;
@@ -281,6 +387,18 @@ export function triggerQueueSoon() {
   });
 }
 
+/** True while this instance is running a cycle (the cron endpoint reports it; the call is then a no-op). */
+export function cycleRunningHere() {
+  return inProcess;
+}
+
+/** Records an external cron call (shown on the dashboard as "last cron"). */
+export async function markCronCall() {
+  await AutomationLockModel.updateOne({ key: 'news-worker' }, { $set: { lastCronAt: new Date() } }, { upsert: true }).catch((err: any) => {
+    if (err?.code !== 11000) throw err;
+  });
+}
+
 /** Starts a full cycle in the background (admin "Run now" and the cron endpoint). */
 export function triggerCycle(trigger: Trigger) {
   void runCycle(trigger).catch((err) => logger.error('News automation background cycle failed', err));
@@ -314,6 +432,7 @@ export async function getWorkerStatus() {
     lastRunTrigger: lock?.lastRunTrigger || '',
     lastRunSummary: lock?.lastRunSummary || null,
     lastRunError: lock?.lastRunError || '',
+    lastCronAt: lock?.lastCronAt || null,
     lockHeld: Boolean(lock && lock.lockedUntil && new Date(lock.lockedUntil) > new Date()),
     cronConfigured: Boolean(env.newsCronSecret),
   };

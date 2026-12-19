@@ -241,6 +241,21 @@ function feedRoute(req, res) {
         { t: 'कला प्रदर्शनी का आयोजन', l: `${base}/ap/art`, d: 'AUTOPUB_UNSUP_art संस्कृति विभाग के अनुसार भोपाल में कला प्रदर्शनी 10 दिन चलेगी।' },
         { t: 'डिजिटल पढ़ाई के लिए नई सुविधा', l: `${base}/ap/library-dup`, d: 'AUTOPUB_DUP_library नगर निगम ने कहा कि 300 सीटों की यह सुविधा 15 जनवरी से उपलब्ध होगी।' },
       ])), true;
+    case '/feeds/pacing.xml': {
+      // Pacing suite: unique stories per ?run=, each one a draft that is HELD by a hard-block (copied wording /
+      // unsupported claim), so "held → the next cycle tries the next story" can be observed.
+      const r = u.searchParams.get('run') || '1';
+      // Different headlines per run, so a new run is not clustered as a duplicate of the previous one.
+      const titles = r === '1'
+        ? ['वार्ड सफाई पखवाड़ा समीक्षा', 'संस्कृति विभाग कला दीर्घा उद्घाटन', 'नगर स्वच्छता रैंकिंग तैयारी बैठक']
+        : ['जलापूर्ति पाइपलाइन मरम्मत कार्य पूरा', 'खेल परिसर में तैराकी प्रशिक्षण शिविर', 'पुराने पुल पर यातायात परिवर्तन लागू'];
+      res.writeHead(200, { 'Content-Type': 'application/rss+xml' });
+      return res.end(rss([
+        { t: titles[0], l: `${base}/pace/${r}/a`, d: 'AUTOPUB_COPY_clean नगर निगम ने बताया कि भोपाल के सभी 85 वार्डों में सफाई पखवाड़ा 14 दिन तक चलाया जाएगा।' },
+        { t: titles[1], l: `${base}/pace/${r}/b`, d: 'AUTOPUB_UNSUP_art संस्कृति विभाग के अनुसार भोपाल में कला प्रदर्शनी 10 दिन चलेगी।' },
+        { t: titles[2], l: `${base}/pace/${r}/c`, d: 'AUTOPUB_COPY_clean नगर निगम ने बताया कि भोपाल के सभी 85 वार्डों में सफाई पखवाड़ा 14 दिन तक चलाया जाएगा।' },
+      ])), true;
+    }
     case '/feeds/mygov-notices.xml':
       res.writeHead(200, { 'Content-Type': 'application/rss+xml' });
       return res.end(rss([
@@ -595,9 +610,10 @@ try {
   const e = want('auto-publish') ? await run('node', ['tests/auto-publish.e2e.mjs'], testEnv) : 0;
   const f = want('feed-health') ? await run('node', ['tests/feed-health.e2e.mjs'], testEnv) : 0;
   const g = want('images') ? await run('node', ['tests/images.e2e.mjs'], testEnv) : 0;
+  const h = want('pacing') ? await run('node', ['tests/pacing.e2e.mjs'], { ...testEnv, E2E_CRON_SECRET: serverEnv.NEWS_AUTOMATION_CRON_SECRET }) : 0;
   if (only.length) console.log(`(subset run: ${only.join(', ')})`);
-  code = a || b || c || d || e || f || g;
-  console.log(`\n=== Suites: e2e ${a === 0 ? 'PASSED' : 'FAILED'}, workflow ${b === 0 ? 'PASSED' : 'FAILED'}, news-automation ${c === 0 ? 'PASSED' : 'FAILED'}, social ${d === 0 ? 'PASSED' : 'FAILED'}, auto-publish ${e === 0 ? 'PASSED' : 'FAILED'}, feed-health ${f === 0 ? 'PASSED' : 'FAILED'}, images ${g === 0 ? 'PASSED' : 'FAILED'} ===`);
+  code = a || b || c || d || e || f || g || h;
+  console.log(`\n=== Suites: e2e ${a === 0 ? 'PASSED' : 'FAILED'}, workflow ${b === 0 ? 'PASSED' : 'FAILED'}, news-automation ${c === 0 ? 'PASSED' : 'FAILED'}, social ${d === 0 ? 'PASSED' : 'FAILED'}, auto-publish ${e === 0 ? 'PASSED' : 'FAILED'}, feed-health ${f === 0 ? 'PASSED' : 'FAILED'}, images ${g === 0 ? 'PASSED' : 'FAILED'}, pacing ${h === 0 ? 'PASSED' : 'FAILED'} ===`);
 } catch (err) {
   console.error(err);
 } finally {

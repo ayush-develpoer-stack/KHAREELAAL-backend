@@ -422,11 +422,13 @@ async function main() {
   const cronNo = await call('POST', `${NA}/cron/tick`, { auth: false });
   const cronBad = await call('POST', `${NA}/cron/tick`, { auth: false, headers: { 'X-Cron-Secret': 'wrong' } });
   check('cron: missing/wrong secret refused (401)', cronNo.status === 401 && cronBad.status === 401, [cronNo.status, cronBad.status]);
+  const cronAt = Date.now();
   const cronOk = await call('POST', `${NA}/cron/tick`, { auth: false, headers: { 'X-Cron-Secret': CRON_SECRET } });
   check('cron: valid secret starts a cycle (202)', cronOk.status === 202, cronOk.json);
+  // Wait for THIS cron cycle (an earlier cron cycle may have left lastRunTrigger = cron already).
   const cronRun = await waitFor(async () => {
     const lock = await db.collection('automationlocks').findOne({ key: 'news-worker' });
-    return lock?.lastRunTrigger === 'cron' ? lock : null;
+    return lock?.lastRunTrigger === 'cron' && new Date(lock.lastRunAt).getTime() >= cronAt && new Date(lock.lockedUntil).getTime() <= Date.now() ? lock : null;
   }, 20_000, 150);
   check('cron cycle completed and released the lock', cronRun && new Date(cronRun.lockedUntil).getTime() <= Date.now(), cronRun);
 

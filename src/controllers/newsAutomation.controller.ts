@@ -19,7 +19,7 @@ import { isFreeOpenRouterModel, providerAllowed } from '../services/freeAi';
 import { ImageAssetModel } from '../models';
 import { autoPublishedToday, recheckDrafts } from '../services/newsAutomation/autoPublish';
 import { hasPermission } from '../services/rbac.service';
-import { getWorkerStatus, triggerCycle, triggerQueueSoon } from '../services/newsAutomation/worker';
+import { automationHealth, cycleRunningHere, getWorkerStatus, markCronCall, triggerCycle, triggerQueueSoon } from '../services/newsAutomation/worker';
 import { triggerSocialSoon } from '../services/social/social.service';
 import { FeedParseError } from '../services/newsAutomation/feedParser';
 import { ApiError } from '../utils/ApiError';
@@ -47,13 +47,15 @@ export async function overview(_req: Request, res: Response) {
     dashboardStats(),
   ]);
   const enabledSources = await NewsSourceModel.countDocuments({ enabled: true });
-  const [images, lastSuccess, discovered, social] = await Promise.all([
+  const [images, lastSuccess, discovered, social, health] = await Promise.all([
     imageUsageSnapshot(settings),
     NewsSourceModel.findOne({ lastSuccessAt: { $exists: true } }).sort({ lastSuccessAt: -1 }).select('name lastSuccessAt').lean(),
     NewsSourceModel.aggregate([{ $group: { _id: null, total: { $sum: '$totalItems' } } }]),
     socialOverview().catch(() => null),
+    automationHealth(),
   ]);
   sendSuccess(res, {
+    health,
     counts,
     stats,
     worker,
@@ -409,10 +411,17 @@ export async function cronTick(req: Request, res: Response) {
   const a = crypto.createHash('sha256').update(given).digest();
   const b = crypto.createHash('sha256').update(secret).digest();
   if (!given || !crypto.timingSafeEqual(a, b)) throw ApiError.unauthorized('Invalid cron secret');
-  triggerCycle('cron');
+  // Idempotent and quick: the cycle runs in the background (the HTTP reply never waits for AI calls, so a
+  // short external-cron timeout cannot break it). A call during a running cycle is a no-op; across
+  // instances the database lease lock guarantees one cycle at a time.
+  const alreadyRunning = cycleRunningHere();
+  await markCronCall();
+  if (!alreadyRunning) triggerCycle('cron');
   // The same free external cron also sends due social posts (Render free instances sleep).
   triggerSocialSoon();
-  sendSuccess(res, { started: true }, 202);
+  // Monitoring for the external scheduler (no secrets): GitHub Actions fails visibly on publishStale.
+  const health = await automationHealth().catch(() => null);
+  sendSuccess(res, { started: !alreadyRunning, alreadyRunning, health }, 202);
 }
 
 /* ---------------- logs ---------------- */

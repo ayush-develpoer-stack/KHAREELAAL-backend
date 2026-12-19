@@ -41,6 +41,13 @@ export function createApp() {
   app.use(express.urlencoded({ extended: false, limit: '100kb' }));
   app.use(cookieParser());
 
+  // Keep-alive / uptime probe for free external schedulers (cron-job.org every 10–14 min keeps the Render free
+  // instance awake). No secret, no database, no work, no rate limit: always a tiny 200.
+  app.get('/health', (_req, res) => {
+    res.set('Cache-Control', 'no-store');
+    res.status(200).json({ status: 'ok', time: new Date().toISOString() });
+  });
+
   app.use('/api', apiLimiter, csrfProtection, apiRoutes);
 
   // Development only: read-only local image store (uploads without Cloudinary, demo images).

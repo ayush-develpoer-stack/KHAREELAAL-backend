@@ -1,20 +1,25 @@
-# Free external scheduler for KHAREELAAL news + social automation.
+# BACKUP scheduler + monitor for KHAREELAAL news automation.
 #
-# Calls POST /api/news-automation/cron/tick on the backend every 15 minutes. The backend decides what
-# is due (fetching, drafting, sending approved social posts) using its own settings, locks and limits,
-# so a repeated or overlapping call never duplicates work.
+# The PRIMARY trigger is cron-job.org (free): GET /health every 10 minutes keeps the Render free instance
+# awake, and POST /api/news-automation/cron/tick every 30 minutes starts a cycle. GitHub's own schedule is
+# best-effort (runs are often delayed by hours), so this workflow is only a backup and a watchdog:
+#   1. GET /health must answer 200 (else the job fails).
+#   2. POST the cron tick (idempotent: skipped when a cycle is already running).
+#   3. FAIL when the backend reports publishStale (no auto-published article for 3 h while the daily AI
+#      limit is not used up, outside the first 3 h after the 00:05 IST reset). GitHub emails a failed
+#      scheduled run to the account that last changed this file's schedule.
 #
 # OFF until you enable it:
 #   1. Settings → Secrets and variables → Actions → Secrets: NEWS_AUTOMATION_CRON_SECRET
 #      (the same value as on Render; never put it in this file).
 #   2. Test once: Actions → "News automation cron" → Run workflow.
 #   3. Enable the schedule: Variables → NEWS_CRON_ENABLED = true.
-#   Optional variable NEWS_CRON_URL overrides the endpoint.
+#   Optional variables: NEWS_CRON_URL overrides the tick endpoint, NEWS_HEALTH_URL the health URL.
 name: News automation cron
 
 on:
   schedule:
-    - cron: '*/15 * * * *'
+    - cron: '17,47 * * * *'
   workflow_dispatch:
 
 # The job needs no access to the repository.
@@ -29,11 +34,12 @@ jobs:
   tick:
     if: github.event_name == 'workflow_dispatch' || vars.NEWS_CRON_ENABLED == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 6
+    timeout-minutes: 8
     steps:
-      - name: Trigger the backend
+      - name: Health check, trigger and monitor
         env:
-          CRON_URL: ${{ vars.NEWS_CRON_URL || 'https://khareelaal-backend.onrender.com/api/news-automation/cron/tick' }}
+          CRON_URL: ${{ vars.NEWS_CRON_URL || 'https://api.khabreelaal.com/api/news-automation/cron/tick' }}
+          HEALTH_URL: ${{ vars.NEWS_HEALTH_URL || 'https://api.khabreelaal.com/health' }}
           CRON_SECRET: ${{ secrets.NEWS_AUTOMATION_CRON_SECRET }}
         run: |
           set -u
@@ -41,18 +47,40 @@ jobs:
             echo "::error::Repository secret NEWS_AUTOMATION_CRON_SECRET is not set."
             exit 1
           fi
-          # Render free instances sleep; the first request may take up to a minute to wake it.
+          # 1. Health (a sleeping Render free instance may need up to a minute to wake up).
+          hcode=000
           for attempt in 1 2 3; do
-            code=$(curl -sS -o response.txt -w '%{http_code}' --max-time 90 -X POST \
+            hcode=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 90 "${HEALTH_URL}" || echo "000")
+            echo "Health attempt ${attempt}: HTTP ${hcode}"
+            [ "${hcode}" = "200" ] && break
+            sleep 20
+          done
+          if [ "${hcode}" != "200" ]; then
+            echo "::error::Health check failed (HTTP ${hcode}): the backend is down or not waking up."
+            exit 1
+          fi
+          # 2. Tick
+          code=000
+          for attempt in 1 2 3; do
+            code=$(curl -sS -o response.json -w '%{http_code}' --max-time 90 -X POST \
               -H "X-Cron-Secret: ${CRON_SECRET}" "${CRON_URL}" || echo "000")
-            echo "Attempt ${attempt}: HTTP ${code}"
+            echo "Tick attempt ${attempt}: HTTP ${code}"
             case "${code}" in
-              202) echo "Tick accepted."; exit 0 ;;
+              202) break ;;
               401) echo "::error::The backend rejected the cron secret (it differs from Render's NEWS_AUTOMATION_CRON_SECRET)."; exit 1 ;;
               503) echo "::error::NEWS_AUTOMATION_CRON_SECRET is not set on the backend (Render)."; exit 1 ;;
-              429) echo "Rate limited; the next scheduled tick will run normally."; exit 0 ;;
+              429) echo "Rate limited (another scheduler just called); checking status only."; break ;;
             esac
             sleep 20
           done
-          echo "::warning::The backend did not accept the tick after 3 attempts (last HTTP ${code})."
-          exit 1
+          if [ "${code}" != "202" ] && [ "${code}" != "429" ]; then
+            echo "::error::The backend did not accept the tick after 3 attempts (last HTTP ${code})."
+            exit 1
+          fi
+          [ "${code}" = "202" ] || exit 0
+          # 3. Monitor (the reply contains status only, never secrets)
+          jq -c '.data.health | {lastCycleAt, lastAutoPublishAt, aiCallsToday, maxAiCallsPerDay, limitReached, queueSize, publishStale, cycleStale, pacing: .pacing.reason}' response.json || true
+          if [ "$(jq -r '.data.health.publishStale // false' response.json)" = "true" ]; then
+            echo "::error::No article was auto-published in the last 3 hours although the daily AI limit is not used up. Check Admin → AI News Automation."
+            exit 1
+          fi
