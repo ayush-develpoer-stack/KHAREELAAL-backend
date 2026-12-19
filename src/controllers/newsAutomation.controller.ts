@@ -119,11 +119,11 @@ export async function regenerate(req: Request, res: Response) {
 
 export async function ignore(req: Request, res: Response) {
   const doc = await NewsItemModel.findOneAndUpdate(
-    { _id: id(req), status: { $in: ['new', 'duplicate', 'failed', 'needs_research'] }, article: { $exists: false } },
+    { _id: id(req), status: { $in: ['new', 'duplicate', 'failed', 'needs_research', 'queued'] }, article: { $exists: false } },
     { $set: { status: 'ignored', reviewedBy: req.user!.id, lastError: req.body.reason ? `Rejected: ${req.body.reason}` : 'Rejected by an editor' } },
     { new: true },
   );
-  if (!doc) throw ApiError.conflict('Only collected, duplicate, failed or research-needed stories without a draft can be rejected here. Reject a draft through the article workflow.', 'INVALID_TRANSITION');
+  if (!doc) throw ApiError.conflict('Only collected, waiting, duplicate, failed or research-needed stories without a draft can be rejected here. Reject a draft through the article workflow.', 'INVALID_TRANSITION');
   sendSuccess(res, doc);
 }
 

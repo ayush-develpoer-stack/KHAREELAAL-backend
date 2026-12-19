@@ -265,9 +265,10 @@ async function main() {
   await call('POST', `${NA}/items/${apiItem._id}/generate`, { body: {} });
   const limited = await waitFor(async () => {
     const d = await db.collection('newsitems').findOne({ _id: apiItem._id });
-    return d.status === 'failed' ? d : null;
+    return d.status === 'queued' && /limit reached/.test(d.lastError || '') ? d : null;
   });
-  check('daily generation limit reached → clear error, no AI call', /Daily AI generation limit reached/.test(limited?.lastError || ''), limited);
+  check('daily generation limit reached → clear error, no AI call', /Daily AI generation limit reached/.test(limited?.lastError || '') && !(await db.collection('articles').findOne({ 'ai.newsItem': apiItem._id })), limited);
+  check('…the story is kept in the queue for the next IST day (not failed, attempt not counted)', limited?.status === 'queued' && new Date(limited.nextAttemptAt) > new Date(Date.now() + 60_000) && (limited.attempts || 0) === 0, limited);
   const limitAlert = await waitFor(async () => db.collection('notifications').findOne({ type: 'automation_alert', title: /limit reached/ }));
   check('limit reached → in-app alert to automation managers', Boolean(limitAlert), limitAlert);
   await call('PUT', `${NA}/settings`, { body: { maxGenerationsPerDay: used + 5, dailyBudgetUsd: 0.000001 } });

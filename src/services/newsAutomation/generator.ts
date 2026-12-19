@@ -27,7 +27,7 @@ import { suggestInternalLinks } from './internalLinks';
 import { activeCategories, regionalCategoryFixFromDb } from './topics';
 import { WORKER_ID } from './fetcher';
 import { precheckCluster, SENSITIVE_TOPICS, type ClusterMember } from './sensitivity';
-import { estimateCost, getAutomationSettings, priceFor, reserveGeneration } from './settings';
+import { estimateCost, getAutomationSettings, istDayStart, priceFor, reserveGeneration } from './settings';
 
 /**
  * Turns a collected story (cluster) into an editorial draft in the EXISTING Article model:
@@ -167,7 +167,8 @@ export async function queueItem(itemId: string, opts: { requestedBy?: string; ed
   if (!item) throw ApiError.notFound('Story not found');
   if (!item.isClusterLeader) throw ApiError.conflict('This story is a duplicate. Generate the draft from the original story, or mark it as "not a duplicate" first.', 'DUPLICATE_STORY');
   if (item.article && !opts.regenerate) throw ApiError.conflict('A draft already exists for this story. Use "Regenerate".', 'DRAFT_EXISTS');
-  const allowedFrom = opts.regenerate ? ['generated', 'needs_research', 'failed'] : ['new', 'failed', 'needs_research'];
+  // "queued" too: an editor may ask for a story waiting on the daily limit / free quota to be drafted now.
+  const allowedFrom = opts.regenerate ? ['generated', 'needs_research', 'failed'] : ['new', 'failed', 'needs_research', 'queued'];
   if (!allowedFrom.includes(item.status)) throw ApiError.conflict(`A story in status "${item.status}" cannot be queued for ${opts.regenerate ? 'regeneration' : 'generation'}`, 'INVALID_TRANSITION');
   if (opts.regenerate && item.article) {
     const article = await ArticleModel.findById(item.article).select('status').lean();
@@ -308,11 +309,13 @@ async function generateClaimedItem(item: NewsItemDocument): Promise<GenerationOu
     try {
       await reserveGeneration(settings, worstCase);
     } catch (err) {
-      // Limits are global: never "work around" a limit by switching provider.
+      // Limits are global: never "work around" a limit by switching provider. The story is kept and drafted
+      // after the next IST midnight (the attempt is not counted): a limit is a pause, not a failure.
       const message = (err as Error).message;
-      await finish(item, { status: 'failed', lastError: message });
-      void raiseAlert('limit', 'AI drafting stopped: limit reached', message);
-      return 'failed';
+      const tomorrow = new Date(istDayStart().getTime() + 86_400_000 + 5 * 60_000);
+      await finish(item, { status: 'queued', nextAttemptAt: tomorrow, attempts: Math.max(0, item.attempts - 1), lastError: `${message} Kept in the queue; drafting resumes after ${tomorrow.toISOString()}.` });
+      void raiseAlert('limit', 'AI drafting paused: daily limit reached', message);
+      return 'requeued';
     }
 
     try {
