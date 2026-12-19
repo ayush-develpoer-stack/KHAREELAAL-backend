@@ -18,6 +18,9 @@ export interface ChatResult<T = unknown> {
   costUsd?: number;
 }
 
+/** Output cap for free (zero-cost) reasoning models. */
+const FREE_MIN_OUTPUT_TOKENS = 16000;
+
 /** Thrown by this service; carries a stable code for logging & UI messages. */
 export class AiServiceError extends ApiError {}
 
@@ -76,7 +79,10 @@ export async function chatJson<T = unknown>(
         ...(models.length > 1 ? { models } : {}),
         messages,
         temperature: options.temperature ?? 0.4,
-        max_tokens: options.maxTokens ?? 4000,
+        // Free models cost nothing per token; most are reasoning models whose hidden thinking counts toward the
+        // output cap, so allow more room and ask for brief reasoning (otherwise long drafts come back empty).
+        max_tokens: freeOnly() ? Math.max(options.maxTokens ?? 4000, FREE_MIN_OUTPUT_TOKENS) : (options.maxTokens ?? 4000),
+        ...(freeOnly() ? { reasoning: { effort: 'low' } } : {}),
         response_format: { type: 'json_object' },
         // Ask OpenRouter to report the real cost of the call (used for budget tracking).
         usage: { include: true },
@@ -131,7 +137,13 @@ export async function chatJson<T = unknown>(
   }
   const choice = body?.choices?.[0];
   const rawText: string = choice?.message?.content ?? '';
-  if (!rawText) throw new AiServiceError(502, 'The AI returned an empty response. Please try again.', 'AI_EMPTY_RESPONSE');
+  if (!rawText) {
+    const finish = String(choice?.finish_reason || '');
+    const reasoning = body?.usage?.completion_tokens_details?.reasoning_tokens;
+    const detail = `finish_reason=${finish || 'none'}, completion_tokens=${body?.usage?.completion_tokens ?? '?'}, reasoning_tokens=${reasoning ?? '?'}, model=${body?.model || model}`;
+    if (finish === 'length') throw new AiServiceError(502, `The AI ran out of output room before answering (${detail}).`, 'AI_TRUNCATED');
+    throw new AiServiceError(502, `The AI returned an empty response (${detail}). Please try again.`, 'AI_EMPTY_RESPONSE');
+  }
   if (choice?.finish_reason === 'length') {
     logger.warn('OpenRouter response truncated (finish_reason=length)');
   }

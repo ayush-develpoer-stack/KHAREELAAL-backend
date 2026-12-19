@@ -301,6 +301,7 @@ async function main() {
   check('free-model detection: only ids ending ":free"', freeAi.isFreeOpenRouterModel('nvidia/nemotron-3.5-super-vl:free') && !freeAi.isFreeOpenRouterModel('openai/gpt-4o-mini') && !freeAi.isFreeOpenRouterModel('free/model'));
   await chatJson([{ role: 'user', content: 'x' }], { model: 'openai/gpt-4o-mini' });
   check('a paid model id is never sent: the free default model is used instead', seen.at(-1).model === 'nvidia/nemotron-3.5-super-vl:free', seen.at(-1).model);
+  check('free reasoning models get room to answer (≥16k output tokens) and brief reasoning', seen.at(-1).max_tokens >= 16000 && seen.at(-1).reasoning?.effort === 'low', { max: seen.at(-1).max_tokens, r: seen.at(-1).reasoning });
   check('fallback routing lists only free models', Array.isArray(seen.at(-1).models) && seen.at(-1).models.length >= 2 && seen.at(-1).models.every((m: string) => m.endsWith(':free')), seen.at(-1).models);
   await chatJson([{ role: 'user', content: 'x' }]);
   check('the server default (OPENROUTER_MODEL = a paid model) is also replaced', seen.at(-1).model.endsWith(':free'));
