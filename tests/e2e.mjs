@@ -191,6 +191,75 @@ async function main() {
   const gone = await call('GET', `/api/articles/slug/${encodeURIComponent(art.slug)}`, { auth: false });
   check('unpublished article hidden (404)', gone.status === 404);
 
+  console.log('\n[ordering: newest first everywhere]');
+  {
+    const mkArticle = async (label) => {
+      const r = await call('POST', '/api/articles', {
+        body: {
+          title: `[QA TEST] क्रम परीक्षण ${label} ${unique}: भोपाल में नया उद्यान`,
+          subtitle: 'क्रम परीक्षण',
+          category: bhopal._id,
+          content: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'यह लेख समाचारों के क्रम की स्वचालित जाँच के लिए बनाया गया है और इसमें पर्याप्त पाठ है।' }] }] },
+        },
+      });
+      const a = r.json?.data;
+      if (a?._id) cleanup.push(a._id);
+      const p = await call('POST', `/api/articles/${a?._id}/publish`, { body: {} });
+      return p.json?.data || a;
+    };
+    const older = await mkArticle('पुराना');
+    await new Promise((r) => setTimeout(r, 1100));
+    const newer = await mkArticle('नया');
+    check('ordering: both test articles published', older?.status === 'published' && newer?.status === 'published' && new Date(newer.publishedAt) > new Date(older.publishedAt), [older?.status, newer?.status]);
+    const ids = (list) => (list || []).map((a) => String(a._id));
+    const freshPin = (a, flag, hours) => a[flag] && Date.now() - new Date(a.publishedAt).getTime() <= hours * 3600_000;
+    // First article that is not a fresh pin (pins legitimately stay on top).
+    const firstUnpinned = (list, flag, hours) => (list || []).find((a) => !freshPin(a, flag, hours));
+
+    const list = await call('GET', '/api/articles?limit=50', { auth: false });
+    check('latest list: newest published article is first', ids(list.json?.data)[0] === newer._id && ids(list.json?.data).indexOf(older._id) === 1, ids(list.json?.data).slice(0, 3));
+    const sorted = (list.json?.data || []).every((a, i, arr) => i === 0 || new Date(arr[i - 1].publishedAt) >= new Date(a.publishedAt));
+    check('latest list: strictly newest-first by publishedAt', sorted);
+    const cat = await call('GET', '/api/articles?category=bhopal&limit=10', { auth: false });
+    check('category page: newest published article is first', ids(cat.json?.data)[0] === newer._id, ids(cat.json?.data).slice(0, 3));
+    const rss = await call('GET', '/api/seo/feed', { auth: false });
+    check('RSS feed: newest published article is first', rss.json?.data?.[0]?.slug === newer.slug, rss.json?.data?.slice(0, 2).map((a) => a.slug));
+    const ns = await call('GET', '/api/seo/news-sitemap', { auth: false });
+    const nsList = Array.isArray(ns.json?.data) ? ns.json.data : ns.json?.data?.articles || [];
+    check('news sitemap: newest published article is first', nsList[0]?.slug === newer.slug, nsList.slice(0, 2).map((a) => a.slug));
+    const h1 = await call('GET', '/api/articles/home', { auth: false });
+    check('homepage "latest": newest published article is first', ids(h1.json?.data?.latest)[0] === newer._id, ids(h1.json?.data?.latest).slice(0, 3));
+    check('homepage hero: newest article leads after any fresh pins', String(firstUnpinned(h1.json?.data?.featured, 'isFeatured', 72)?._id) === newer._id, ids(h1.json?.data?.featured));
+    check('homepage ticker: newest article leads after any fresh breaking pins', String(firstUnpinned(h1.json?.data?.breaking, 'isBreaking', 24)?._id) === newer._id, ids(h1.json?.data?.breaking));
+
+    const before = older.publishedAt;
+    const ed = await call('PUT', `/api/articles/${older._id}`, { body: { subtitle: 'क्रम परीक्षण (संपादित)', expectedUpdatedAt: older.updatedAt } });
+    const list2 = await call('GET', '/api/articles?limit=50', { auth: false });
+    check('editing an older article keeps its publishedAt', ed.status === 200 && ed.json?.data?.publishedAt === before, [ed.status, ed.json?.data?.publishedAt, before]);
+    check('editing an older article does not move it to the top', ids(list2.json?.data)[0] === newer._id && ids(list2.json?.data).indexOf(older._id) === 1, ids(list2.json?.data).slice(0, 3));
+
+    const pages = [];
+    for (let pg = 1; pg <= 3; pg += 1) pages.push(...ids((await call('GET', `/api/articles?limit=2&page=${pg}`, { auth: false })).json?.data));
+    const one = ids((await call('GET', '/api/articles?limit=6', { auth: false })).json?.data);
+    check('pagination: pages 1-3 continue the same order (no duplicates, nothing skipped)', pages.length === one.length && pages.every((id, i) => id === one[i]) && new Set(pages).size === pages.length, { pages, one });
+
+    const pin = await call('PATCH', `/api/articles/${older._id}/flags`, { body: { isFeatured: true } });
+    const h2 = await call('GET', '/api/articles/home', { auth: false });
+    const feat2 = ids(h2.json?.data?.featured);
+    check('a fresh featured pin stays on top of the hero, then newest first', pin.status === 200 && feat2.indexOf(older._id) < feat2.indexOf(newer._id) && feat2.includes(newer._id), feat2);
+    if (process.env.E2E_MONGO_URI) {
+      const { MongoClient } = await import('mongodb');
+      const mongo = new MongoClient(process.env.E2E_MONGO_URI);
+      await mongo.connect();
+      const { ObjectId } = await import('mongodb');
+      await mongo.db().collection('articles').updateOne({ _id: new ObjectId(older._id) }, { $set: { publishedAt: new Date(Date.now() - 5 * 86400_000) } });
+      const h3 = await call('GET', '/api/articles/home', { auth: false });
+      const feat3 = ids(h3.json?.data?.featured);
+      check('a stale pin (5 days old) no longer holds the top: newest article leads', feat3[0] !== older._id && String(firstUnpinned(h3.json?.data?.featured, 'isFeatured', 72)?._id) === newer._id, feat3);
+      await mongo.close();
+    }
+  }
+
   console.log('\n[scheduling]');
   const past = await call('POST', `/api/articles/${art._id}/schedule`, { body: { scheduledAt: '2020-01-01T10:00' } });
   check('schedule in the past rejected (400)', past.status === 400, past.json);

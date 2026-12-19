@@ -249,6 +249,9 @@ const articleSchema = new Schema(
 // Public listing queries: status + publishedAt, optionally narrowed by category / flags.
 articleSchema.index({ status: 1, publishedAt: -1 });
 articleSchema.index({ status: 1, category: 1, publishedAt: -1 });
+// Newest-first with the _id tie-breaker (stable pagination) served straight from the index.
+articleSchema.index({ status: 1, publishedAt: -1, _id: -1 });
+articleSchema.index({ status: 1, category: 1, publishedAt: -1, _id: -1 });
 articleSchema.index({ status: 1, isFeatured: 1, publishedAt: -1 });
 articleSchema.index({ status: 1, isTrending: 1, publishedAt: -1 });
 articleSchema.index({ status: 1, isBreaking: 1, publishedAt: -1 });

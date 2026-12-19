@@ -9,7 +9,7 @@ export async function getSitemapData() {
   const [articles, categories, tags, authors] = await Promise.all([
     ArticleModel.find(publicFilter())
       .select('slug publishedAt contentUpdatedAt updatedAt featuredImage.url en.status')
-      .sort({ publishedAt: -1 })
+      .sort({ publishedAt: -1, _id: -1 })
       .limit(MAX_SITEMAP_URLS)
       .lean(),
     getActiveCategories(),
@@ -40,7 +40,7 @@ export async function getNewsSitemapData() {
   const since = new Date(Date.now() - 48 * 3600_000);
   const articles = await ArticleModel.find(publicFilter({ publishedAt: { $gte: since, $lte: new Date() } }))
     .select('slug title publishedAt en.title en.status')
-    .sort({ publishedAt: -1 })
+    .sort({ publishedAt: -1, _id: -1 })
     .limit(1000)
     .populate({ path: 'tags', select: 'name' })
     .lean();
@@ -57,7 +57,7 @@ export async function getNewsSitemapData() {
 export async function getFeedData(limit = 50) {
   return ArticleModel.find(publicFilter())
     .select('slug title excerpt publishedAt contentUpdatedAt featuredImage category author')
-    .sort({ publishedAt: -1 })
+    .sort({ publishedAt: -1, _id: -1 })
     .limit(limit)
     .populate({ path: 'category', select: 'name slug' })
     .populate({ path: 'author', select: 'name' })

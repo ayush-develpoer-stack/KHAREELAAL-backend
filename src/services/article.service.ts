@@ -44,10 +44,38 @@ export function publicEnglish<T extends { en?: any }>(doc: T): T {
   return doc;
 }
 
+/**
+ * Public order everywhere: newest published first. `_id` breaks ties so pagination is stable
+ * (no duplicates or skipped stories between pages when several articles share a publish second).
+ */
+export const NEWEST_FIRST = { publishedAt: -1, _id: -1 } as const;
+const POPULAR_FIRST = { views: -1, publishedAt: -1, _id: -1 } as const;
+
+/**
+ * Manual pins (breaking / featured / trending flags) lead the homepage only while they are fresh;
+ * an old pin must not keep yesterday's news above today's. After the window the story simply takes
+ * its normal newest-first place.
+ */
+export const PIN_FRESH_HOURS = { breaking: 24, featured: 72, trending: 72 } as const;
+
+/** Pinned stories first, then the newest stories, without repeats. */
+export function pinnedThenNewest<T extends { _id: unknown }>(pinned: T[], newest: T[], limit: number): T[] {
+  const seen = new Set<string>();
+  const out: T[] = [];
+  for (const a of [...pinned, ...newest]) {
+    const id = String(a._id);
+    if (seen.has(id)) continue;
+    seen.add(id);
+    out.push(a);
+    if (out.length >= limit) break;
+  }
+  return out;
+}
+
 async function findCards(filter: Record<string, unknown>, opts: { limit: number; skip?: number; sort?: Record<string, 1 | -1 | { $meta: 'textScore' }> }) {
   const docs = await ArticleModel.find(filter)
     .select(CARD_FIELDS)
-    .sort(opts.sort || { publishedAt: -1 })
+    .sort(opts.sort || NEWEST_FIRST)
     .skip(opts.skip || 0)
     .limit(opts.limit)
     .populate(CATEGORY_POPULATE)
@@ -119,11 +147,12 @@ export async function listPublicArticles(query: PublicListQuery) {
     if (ids.length) filter._id = { $nin: ids.map((id) => new Types.ObjectId(id)) };
   }
 
-  let sort: Record<string, any> = query.sort === 'popular' ? { views: -1, publishedAt: -1 } : { publishedAt: -1 };
+  let sort: Record<string, any> = query.sort === 'popular' ? { ...POPULAR_FIRST } : { ...NEWEST_FIRST };
 
   if (query.q) {
     const textFilter = { ...filter, $text: { $search: query.q } };
-    const textSort = query.sort === 'relevance' ? { score: { $meta: 'textScore' }, publishedAt: -1 } : sort;
+    // Relevance first when asked; equal relevance falls back to newest first.
+    const textSort = query.sort === 'relevance' ? { score: { $meta: 'textScore' }, ...NEWEST_FIRST } : sort;
     const [items, total] = await Promise.all([
       ArticleModel.find(textFilter, query.sort === 'relevance' ? { score: { $meta: 'textScore' } } : {})
         .select(CARD_FIELDS)
@@ -164,12 +193,14 @@ export async function getHomepageData() {
   const districtIds = districtCategories.map((c) => c._id);
   const specialCategory = categories.find((c) => c.slug === 'vishesh');
 
-  const [breaking, featured, trending, latest, popularRecent, special, districtNews, sections] = await Promise.all([
-    findCards(publicFilter({ isBreaking: true }), { limit: 10 }),
-    findCards(publicFilter({ isFeatured: true }), { limit: 5 }),
-    findCards(publicFilter({ isTrending: true }), { limit: 6 }),
+  const freshSince = (hours: number) => ({ $lte: now, $gte: new Date(now.getTime() - hours * 3600_000) });
+
+  const [breakingPinned, featuredPinned, trendingPinned, latest, popularRecent, special, districtNews, sections] = await Promise.all([
+    findCards(publicFilter({ isBreaking: true, publishedAt: freshSince(PIN_FRESH_HOURS.breaking) }), { limit: 10 }),
+    findCards(publicFilter({ isFeatured: true, publishedAt: freshSince(PIN_FRESH_HOURS.featured) }), { limit: 5 }),
+    findCards(publicFilter({ isTrending: true, publishedAt: freshSince(PIN_FRESH_HOURS.trending) }), { limit: 6 }),
     findCards(publicFilter(), { limit: 12 }),
-    findCards(publicFilter({ publishedAt: { $lte: now, $gte: thirtyDaysAgo } }), { limit: 6, sort: { views: -1, publishedAt: -1 } }),
+    findCards(publicFilter({ publishedAt: { $lte: now, $gte: thirtyDaysAgo } }), { limit: 6, sort: POPULAR_FIRST }),
     findCards(
       publicFilter(specialCategory ? { $or: [{ isSpecial: true }, { category: specialCategory._id }] } : { isSpecial: true }),
       { limit: 4 },
@@ -188,13 +219,13 @@ export async function getHomepageData() {
   ]);
 
   // Popular falls back to all-time views when the last 30 days are quiet.
-  const popular = popularRecent.length >= 4 ? popularRecent : await findCards(publicFilter(), { limit: 6, sort: { views: -1, publishedAt: -1 } });
+  const popular = popularRecent.length >= 4 ? popularRecent : await findCards(publicFilter(), { limit: 6, sort: POPULAR_FIRST });
 
   return {
-    breaking,
-    // When no article is explicitly featured, lead with the latest stories.
-    featured: featured.length ? featured : latest.slice(0, 5),
-    trending: trending.length ? trending : popular.slice(0, 6),
+    // Ticker and hero: fresh pins on top, then the newest stories.
+    breaking: pinnedThenNewest(breakingPinned, latest, 10),
+    featured: pinnedThenNewest(featuredPinned, latest, 5),
+    trending: trendingPinned.length ? trendingPinned : popular.slice(0, 6),
     latest,
     popular,
     special,
@@ -284,13 +315,14 @@ export async function listAdminArticles(query: AdminListQuery, actor: WorkflowAc
     filter.$or = [{ title: rx }, { slug: rx }, { focusKeyword: rx }];
   }
   const sortMap = {
-    updated: { updatedAt: -1 },
-    created: { createdAt: -1 },
-    published: { publishedAt: -1 },
-    scheduled: { scheduledAt: 1 },
-    views: { views: -1 },
+    updated: { updatedAt: -1, _id: -1 },
+    created: { createdAt: -1, _id: -1 },
+    published: { publishedAt: -1, _id: -1 },
+    scheduled: { scheduledAt: 1, _id: 1 },
+    views: { views: -1, _id: -1 },
   } as const;
-  const sort = sortMap[query.sort || 'updated'];
+  // Default: newest first.
+  const sort = sortMap[query.sort || 'created'];
   const [items, total] = await Promise.all([
     ArticleModel.find(filter)
       .select(`${CARD_FIELDS} status scheduledAt aiGenerated ai.approvedAt createdAt updatedAt createdBy uniqueViews lastViewedAt workflow.submittedAt workflow.feedback isTestData sourceReferences`)

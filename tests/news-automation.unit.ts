@@ -456,6 +456,17 @@ async function main() {
   check('AI images (paid everywhere) are refused in zero-budget mode', imgCode === 'IMAGE_PAID_BLOCKED' && !aiImg.aiImageProviderConfigured('openrouter'), imgCode);
   server.close();
 
+  {
+    const { pinnedThenNewest, NEWEST_FIRST, PIN_FRESH_HOURS } = await import('../src/services/article.service');
+    const a = (id: string) => ({ _id: id });
+    const newest = [a('n1'), a('n2'), a('p1'), a('n3')];
+    check('order: fresh pins first, then newest, no repeats', JSON.stringify(pinnedThenNewest([a('p1')], newest, 4).map((x) => x._id)) === JSON.stringify(['p1', 'n1', 'n2', 'n3']));
+    check('order: without pins the newest stories lead', pinnedThenNewest([], newest, 2).map((x) => x._id).join() === 'n1,n2');
+    check('order: limit respected', pinnedThenNewest([a('p1'), a('p2')], newest, 3).length === 3);
+    check('order: newest-first sort with a stable _id tie-breaker', JSON.stringify(NEWEST_FIRST) === JSON.stringify({ publishedAt: -1, _id: -1 }));
+    check('order: pins expire (breaking 24 h, featured/trending 72 h)', PIN_FRESH_HOURS.breaking === 24 && PIN_FRESH_HOURS.featured === 72 && PIN_FRESH_HOURS.trending === 72);
+  }
+
   console.log(`\n${passed} passed, ${failed} failed`);
   process.exit(failed ? 1 : 0);
 }

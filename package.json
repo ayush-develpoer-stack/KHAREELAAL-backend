@@ -12,6 +12,7 @@
     "seed": "tsx src/scripts/seed.ts",
     "seed:prod": "node dist/scripts/seed.js",
     "admin:create": "tsx src/scripts/create-admin.ts",
+    "backfill:published-at": "tsx src/scripts/backfill-published-at.ts",
     "admin:create:prod": "node dist/scripts/create-admin.js",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test:e2e": "node tests/e2e.mjs",
