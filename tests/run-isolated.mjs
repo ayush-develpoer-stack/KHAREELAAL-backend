@@ -271,6 +271,7 @@ function feedRoute(req, res) {
       if (q.includes('busy')) return json(res, 200, { error: { code: 'cirrussearch-too-busy-error', info: 'Search is currently too busy.' } }), true;
       const page = (index, title, w, h, meta, file = 'lake.jpg') => ({ index, title: `File:${title}`, imageinfo: [{ url: `${base}/img/${file}`, thumburl: `${base}/img/${file}`, thumbwidth: Math.min(w, 1600), thumbheight: Math.round((Math.min(w, 1600) * h) / w), width: w, height: h, mime: 'image/jpeg', descriptionurl: `${base}/commons/wiki/${encodeURIComponent(title)}`, extmetadata: Object.fromEntries(Object.entries(meta).map(([k, v]) => [k, { value: v }])) }] });
       const ccbysa = { License: 'cc-by-sa-4.0', LicenseShortName: 'CC BY-SA 4.0', LicenseUrl: 'https://creativecommons.org/licenses/by-sa/4.0', AttributionRequired: 'true', Artist: '<a href="//commons.wikimedia.org/wiki/User:Test">Test Photographer</a>', ImageDescription: 'Upper Lake in Bhopal at sunset', Restrictions: '' };
+      if (q.includes('wrongscene')) return json(res, 200, { query: { pages: [page(1, 'Portal of Government College of Commerce.jpg', 2000, 1200, { ...ccbysa, ImageDescription: 'Entrance portal of a government college' })] } }), true;
       if (q.includes('nomatch')) return json(res, 200, { query: { pages: [page(1, 'Football ground.jpg', 2000, 1200, { ...ccbysa, ImageDescription: 'A football ground' })] } }), true;
       if (q.includes('htmlfile')) return json(res, 200, { query: { pages: [page(1, 'Htmlfile lake Bhopal.jpg', 2000, 1200, ccbysa, 'not-an-image.jpg')] } }), true;
       return json(res, 200, {
@@ -301,6 +302,12 @@ function aiReply(messages) {
   const system = messages[0]?.content || '';
   const user = messages.at(-1)?.content || '';
   if (system.includes('KHAREELAAL_NEWS_AUTOMATION_DRAFT')) return newsDraftReply(user);
+  if (system.includes('KHAREELAAL_IMAGE_RELEVANCE')) {
+    // Picks the candidate that really shows the Upper Lake; rejects everything else (e.g. a college gate).
+    const lines = user.split('\n').filter((l) => /^\d+\. /.test(l));
+    const hit = lines.find((l) => /Upper Lake/i.test(l));
+    return hit ? { choice: Number(hit.split('.')[0]), reason: 'shows the lake' } : { choice: 0, reason: 'no candidate shows the subject' };
+  }
   if (system.includes('social media posts for KHAREELAAL')) {
     const post = (p) => ({ caption: `AI कैप्शन (${p}): ${(user.match(/Headline: (.*)/) || [])[1] || ''}`, hashtags: ['#खबर', 'Bhopal'] });
     return { imageText: 'भोपाल की बड़ी खबर', posts: { facebook: post('facebook'), instagram: post('instagram'), linkedin: post('linkedin') } };

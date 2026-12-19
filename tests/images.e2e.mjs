@@ -104,6 +104,9 @@ async function main() {
   const badSet = await admin.call('PUT', `${NA}/settings`, { body: { licensedImageProviders: ['google-images'] } });
   check('unknown image provider (e.g. Google Images) refused (400)', badSet.status === 400, badSet.status);
 
+  // Licensed photos need the text model for the relevance check (counts as an AI call).
+  const base = await admin.call('PUT', `${NA}/settings`, { body: { paused: false, aiGenerationEnabled: true, aiProvider: 'openrouter', aiModel: 'stub/model', fallbackProvider: '', maxGenerationsPerDay: 500, dailyBudgetUsd: 50, monthlyBudgetUsd: 500, modelPricing: [{ provider: 'openrouter', model: 'stub/model', inputPerMillion: 1, outputPerMillion: 1 }] } });
+  check('AI text provider configured for the test', base.status === 200, base.json);
   const cats = (await sa.call('GET', '/api/categories/admin/all')).json?.data || [];
   const cat = cats[0];
   const mkArticle = async (tag, extra = {}) => {
@@ -162,6 +165,20 @@ async function main() {
   const r4 = await admin.call('POST', `${NA}/articles/${D}/image`, { body: { mode: 'licensed' } });
   const d4 = await db.collection('articles').findOne({ _id: new ObjectId(D) });
   check('no relevant photo → image left pending (no unrelated stock photo used)', r4.json?.data?.status === 'pending' && !d4.featuredImage?.url && d4.ai.imageJob.status === 'pending', { r: r4.json?.data, img: d4.featuredImage });
+
+  const W = await mkArticle('w', { ai: { newsItem: new ObjectId(), imageSuggestion: { searchTerms: 'wrongscene government portal', brief: 'screenshot of a government web portal' } }, en: { title: 'wrongscene' } });
+  const rw = await admin.call('POST', `${NA}/articles/${W}/image`, { body: { mode: 'licensed' } });
+  const wDoc = await db.collection('articles').findOne({ _id: new ObjectId(W) });
+  check('keyword match but wrong scene (college gate for "government portal") → rejected by the AI relevance check, image pending', rw.json?.data?.status === 'pending' && !wDoc.featuredImage?.url && rw.json.data.attempts.some((x) => /AI check/.test(x.message)), rw.json?.data);
+  const relLog = await db.collection('aiusagelogs').countDocuments({ action: 'image_relevance', success: true });
+  check('relevance checks are logged as AI calls (count toward limits and budget)', relLog >= 2, relLog);
+  const okAsset = await db.collection('imageassets').findOne({ article: new ObjectId(A), status: 'success' });
+  check('approved photo records the AI relevance note', /AI check/.test(okAsset?.relevanceNote || ''), okAsset?.relevanceNote);
+  await admin.call('PUT', `${NA}/settings`, { body: { aiGenerationEnabled: false } });
+  const X = await mkArticle('x');
+  const rx = await admin.call('POST', `${NA}/articles/${X}/image`, { body: { mode: 'licensed' } });
+  check('AI generation off → relevance cannot be checked → no licensed photo used', rx.json?.data?.status === 'pending' && rx.json.data.attempts.some((x) => /Relevance check unavailable/.test(x.message)), rx.json?.data);
+  await admin.call('PUT', `${NA}/settings`, { body: { aiGenerationEnabled: true } });
 
   const E = await mkArticle('e', { ai: { newsItem: new ObjectId(), imageSuggestion: { searchTerms: 'htmlfile lake bhopal' } }, en: { title: 'htmlfile' } });
   const r5 = await admin.call('POST', `${NA}/articles/${E}/image`, { body: { mode: 'licensed' } });

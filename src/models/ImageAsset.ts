@@ -47,6 +47,8 @@ const imageAssetSchema = new Schema(
     evidence: { type: Schema.Types.Mixed, default: undefined },
     searchQuery: { type: String, default: '' },
     relevanceScore: { type: Number },
+    /** Result of the AI relevance check that approved this photo. */
+    relevanceNote: { type: String, default: '' },
 
     // AI generation
     model: { type: String, default: '' },

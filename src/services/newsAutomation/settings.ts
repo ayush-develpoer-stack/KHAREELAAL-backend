@@ -49,7 +49,7 @@ export function estimateCost(price: { inputPerMillion: number; outputPerMillion:
 
 export async function spentUsd(since: Date): Promise<number> {
   const [row] = await AIUsageLogModel.aggregate([
-    { $match: { action: { $in: ['news_draft', 'social_caption'] }, createdAt: { $gte: since } } },
+    { $match: { action: { $in: ['news_draft', 'social_caption', 'image_relevance'] }, createdAt: { $gte: since } } },
     { $group: { _id: null, total: { $sum: '$costUsd' } } },
   ]);
   return row?.total || 0;

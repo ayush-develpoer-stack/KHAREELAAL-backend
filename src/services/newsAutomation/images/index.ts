@@ -7,6 +7,7 @@ import { raiseAlert } from '../alerts';
 import { FetchError, safeFetch } from '../safeFetch';
 import { getAutomationSettings, istDay, istDayStart, istMonthStart, type AutomationSettingsDoc } from '../settings';
 import { aiImageProviderConfigured, buildImagePrompt, defaultImageModel, generateAiImage, sniffImage, type AiImageProvider } from './aiImage';
+import { judgeRelevance } from './relevance';
 import { ImageSearchError, isRelevant, keywords, LICENSED_SEARCH, licensedProviderConfigured, relevance, type LicensedCandidate, type LicensedProvider } from './licensed';
 import { env } from '../../../config/env';
 
@@ -207,7 +208,7 @@ export async function ensureFeaturedImage(articleId: string, opts: { trigger: 'a
   try {
     for (const kind of order) {
       if (kind === 'licensed') {
-        const r = await tryLicensed(articleId, article, settings, alt, opts, attempts);
+        const r = await tryLicensed(articleId, article, settings, alt, (category as any)?.englishName || (category as any)?.slug || '', opts, attempts);
         if (r) {
           await finishJob({ status: 'done', kind: 'licensed', provider: r.provider, lastError: '' });
           return { status: 'assigned', kind: 'licensed', provider: r.provider, url: r.url, message: `Licensed photo from ${r.provider} assigned.`, attempts };
@@ -234,7 +235,7 @@ export async function ensureFeaturedImage(articleId: string, opts: { trigger: 'a
   }
 }
 
-async function tryLicensed(articleId: string, article: ArticleLean, settings: AutomationSettingsDoc, alt: string, opts: { trigger: 'automation' | 'manual'; actorId?: string }, attempts: ImageOutcome['attempts']) {
+async function tryLicensed(articleId: string, article: ArticleLean, settings: AutomationSettingsDoc, alt: string, categoryName: string, opts: { trigger: 'automation' | 'manual'; actorId?: string }, attempts: ImageOutcome['attempts']) {
   const providers = ((settings.licensedImageProviders || []) as string[]).filter((p): p is LicensedProvider => p in LICENSED_SEARCH);
   const queries = searchQueries(article);
   if (!queries.length) {
@@ -264,7 +265,22 @@ async function tryLicensed(articleId: string, article: ArticleLean, settings: Au
         attempts.push({ kind: 'licensed', provider, status: 'skipped', message: `No relevant rights-cleared photo for "${terms.join(' ')}" (${found.candidates.length} licensed, ${found.rejected.length} refused on licence/size).` });
         continue;
       }
-      for (const { c, r } of relevant.slice(0, 3)) {
+      // Second, semantic check by the newsroom's text model: keyword overlap alone can pick the wrong scene.
+      let verdict;
+      try {
+        verdict = await judgeRelevance(settings, { headline: article.en?.title || article.title, brief: article.ai?.imageSuggestion?.brief || '', category: categoryName, location: article.location || '' }, relevant.slice(0, 6).map((x) => x.c));
+      } catch (err) {
+        const e = err as ApiError;
+        attempts.push({ kind: 'licensed', provider, status: 'skipped', message: `Relevance check unavailable (${e.message}); no photo used.` });
+        await ImageAssetModel.create({ article: articleId, kind: 'licensed', provider, status: 'skipped', trigger: opts.trigger, searchQuery: terms.join(' '), error: `Relevance check unavailable: ${e.message}`.slice(0, 500), errorCode: e.code || 'RELEVANCE_UNAVAILABLE', createdBy: opts.actorId });
+        return null;
+      }
+      if (verdict.index < 0) {
+        attempts.push({ kind: 'licensed', provider, status: 'skipped', message: `No candidate fits the story for "${terms.join(' ')}" (AI check: ${verdict.reason || 'none fits'}).` });
+        continue;
+      }
+      const chosen = relevant[verdict.index];
+      for (const { c, r } of [chosen]) {
         try {
           const file = await download(c.downloadUrl);
           const caption = `प्रतीकात्मक फ़ोटो${c.title ? `: ${c.title.replace(/\.(jpe?g|png|webp)$/i, '')}` : ''}`.slice(0, 500);
@@ -295,6 +311,7 @@ async function tryLicensed(articleId: string, article: ArticleLean, settings: Au
             evidence: c.evidence,
             searchQuery: terms.join(' '),
             relevanceScore: Math.round(r.score * 100) / 100,
+            relevanceNote: `AI check (${verdict.model}): ${verdict.reason}`.slice(0, 400),
             createdBy: opts.actorId,
           });
           if (!(await assign(articleId, article.featuredImage?.url || undefined, image, uploaded.publicId))) {
