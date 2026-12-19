@@ -230,6 +230,8 @@ async function main() {
   check('relevance: one-word query needs that word', lic.isRelevant(['classroom'], 'A classroom in a school') && !lic.isRelevant(['classroom'], 'Football ground'));
   const q = img.searchQueries({ ai: { imageSuggestion: { searchTerms: 'Bhopal collectorate building', brief: 'file photo of collectorate' } }, en: { title: 'Collector reviews preparations' }, location: 'Bhopal' } as any);
   check('search queries: AI keywords first, de-duplicated', q[0].join(' ') === 'bhopal collectorate building' && q.length === 3, q);
+  const q2 = img.searchQueries({ ai: { imageSuggestion: { searchTerms: 'Panchayat Advancement Index, government portal, village development' } }, en: { title: '' } } as any);
+  check('search queries: each comma phrase is also searched on its own', q2.some((k) => k.join(' ') === 'village development') && q2.some((k) => k.join(' ') === 'government portal'), q2);
   const sensitive = ai.buildImagePrompt({ subject: 'road accident on highway', sensitivity: ['crime', 'disaster'], aspectRatio: '16:9' });
   check('AI prompt: sensitive story → no people, illustration, no text/logos', /No people/.test(sensitive) && /NOT a photograph/.test(sensitive) && /no text/i.test(sensitive) && /logos/.test(sensitive));
   const ordinary = ai.buildImagePrompt({ subject: 'library opens', aspectRatio: '16:9' });

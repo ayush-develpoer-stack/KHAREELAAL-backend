@@ -104,7 +104,9 @@ type ArticleLean = {
 /** Search-term sets to try, most specific first: AI keywords, then brief, then the English headline. */
 export function searchQueries(a: Pick<ArticleLean, 'en' | 'ai' | 'location'>): string[][] {
   const s = a.ai?.imageSuggestion || {};
-  const sets = [keywords(s.searchTerms || '', 4), keywords(`${s.brief || ''}`, 4), keywords(`${a.location || ''} ${a.en?.title || ''}`, 4)];
+  // Each comma-separated phrase of the AI's keywords is its own query (Commons search ANDs every word).
+  const phrases = (s.searchTerms || '').split(/[,;|]/).map((p) => keywords(p, 3)).filter((k) => k.length);
+  const sets = [keywords(s.searchTerms || '', 4), ...phrases, keywords(`${s.brief || ''}`, 4), keywords(`${a.location || ''} ${a.en?.title || ''}`, 4)].slice(0, 6);
   const seen = new Set<string>();
   return sets.filter((k) => {
     const key = k.join(' ');
