@@ -175,3 +175,45 @@ export function placesIn(text: string, categories: CategoryLite[]): Set<string> 
   for (const c of categories) if (c.isDistrict && (mentions(text, lower, c.name) || mentions(text, lower, c.englishName))) out.add((c.englishName || c.name).toLowerCase());
   return out;
 }
+
+type GeoCat = { _id: unknown; name: string; englishName?: string; slug?: string; isDistrict?: boolean; parent?: unknown };
+
+/**
+ * Geography guard for the AI's category choice (the newsroom is Madhya Pradesh-based, and models tend to pick
+ * "मध्य प्रदेश" for any Indian story). A Madhya Pradesh / district category is kept only when the story actually
+ * names Madhya Pradesh or that district; otherwise the story is filed by its real geography:
+ * international → दुनिया, another state → "राज्य" (if such a category exists) else भारत, national → भारत.
+ * A non-regional beat category suggested by the classifier (sports, business…) wins over the generic ones.
+ */
+export function regionalCategoryFix(categoryId: string, story: { text: string; scope?: string; suggested?: string }, cats: GeoCat[]): { categoryId: string; note?: string } {
+  const byId = new Map(cats.map((c) => [String(c._id), c]));
+  const chosen = byId.get(categoryId);
+  if (!chosen) return { categoryId };
+  const districts = cats.find((c) => c.slug === 'jile');
+  const isRegional = (c?: GeoCat) => Boolean(c && (c.slug === 'madhya-pradesh' || c.isDistrict || (districts && (String(c._id) === String(districts._id) || String(c.parent) === String(districts._id)))));
+  if (!isRegional(chosen)) return { categoryId };
+  const text = story.text;
+  const lower = text.toLowerCase();
+  const mentionsMp = text.includes('मध्य प्रदेश') || text.includes('मध्यप्रदेश') || /madhya pradesh/i.test(text);
+  const districtHit = (c: GeoCat) => mentions(text, lower, c.name) || mentions(text, lower, c.englishName);
+  const keep = chosen.isDistrict ? districtHit(chosen) : mentionsMp || cats.some((c) => c.isDistrict && districtHit(c));
+  if (keep) return { categoryId };
+  const pick = (...slugs: string[]) => slugs.map((s) => cats.find((c) => c.slug === s)).find(Boolean);
+  const otherState = STATES.some((s) => s.en !== 'Madhya Pradesh' && (text.includes(s.hi) || mentions(text, lower, s.en)));
+  const suggested = story.suggested ? byId.get(story.suggested) : undefined;
+  const target =
+    suggested && !isRegional(suggested) && !['bharat', 'duniya'].includes(suggested.slug || '')
+      ? suggested
+      : story.scope === 'international' || has(text, lower, INTERNATIONAL)
+        ? pick('duniya', 'bharat')
+        : otherState
+          ? pick('rajya', 'states', 'bharat')
+          : pick('bharat', 'desh', 'national');
+  if (!target) return { categoryId };
+  return { categoryId: String(target._id), note: `Category changed from "${chosen.name}" to "${target.name}": the story does not mention Madhya Pradesh${chosen.isDistrict ? ` or ${chosen.name}` : ''}.` };
+}
+
+export async function regionalCategoryFixFromDb(categoryId: string, story: { text: string; scope?: string; suggested?: string }) {
+  const cats = (await CategoryModel.find({ isActive: true }).select('name englishName slug isDistrict parent').lean()) as GeoCat[];
+  return regionalCategoryFix(categoryId, story, cats);
+}

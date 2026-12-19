@@ -106,6 +106,13 @@ const automationSettingsSchema = new Schema(
     /** Automatic attempts per article before the image is left pending for an editor. */
     maxImageAttempts: { type: Number, min: 1, max: 5, default: 2 },
 
+    /**
+     * Set by the system when the free AI allowance is used up (AI_FREE_QUOTA_EXHAUSTED): drafting pauses until this
+     * time; discovered stories stay queued and are drafted afterwards. Never "solved" by calling a paid model.
+     */
+    aiQuotaPausedUntil: { type: Date },
+    aiQuotaPausedReason: { type: String, default: '' },
+
     /** Add the built-in verified source catalog automatically (only missing sources; never edits existing ones). */
     sourceCatalogAutoSync: { type: Boolean, default: true },
     /** Catalog version last synced (set by the system). */

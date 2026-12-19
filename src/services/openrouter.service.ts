@@ -1,6 +1,7 @@
 import { env } from '../config/env';
 import { ApiError } from '../utils/ApiError';
 import { logger } from '../utils/logger';
+import { freeModelChain, freeModelFor, freeOnly, isDailyFreeQuotaMessage } from './freeAi';
 
 export interface ChatMessage {
   role: 'system' | 'user' | 'assistant';
@@ -51,7 +52,9 @@ export async function chatJson<T = unknown>(
   if (!env.openRouterConfigured) {
     throw new AiServiceError(503, 'The AI service is not configured. Set OPENROUTER_API_KEY on the server.', 'AI_NOT_CONFIGURED');
   }
-  const model = options.model || env.OPENROUTER_MODEL;
+  // Zero-budget rule: a paid model id is never sent; free fallbacks are routed by OpenRouter itself.
+  const model = freeModelFor(options.model || env.OPENROUTER_MODEL);
+  const models = freeOnly() ? freeModelChain(model) : [model];
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), env.OPENROUTER_TIMEOUT_MS);
   const started = Date.now();
@@ -70,6 +73,7 @@ export async function chatJson<T = unknown>(
       },
       body: JSON.stringify({
         model,
+        ...(models.length > 1 ? { models } : {}),
         messages,
         temperature: options.temperature ?? 0.4,
         max_tokens: options.maxTokens ?? 4000,
@@ -112,6 +116,7 @@ export async function chatJson<T = unknown>(
       case 408:
         throw new AiServiceError(504, 'The AI service did not respond in time.', 'AI_TIMEOUT');
       case 429: {
+        if (isDailyFreeQuotaMessage(upstreamMessage)) throw new AiServiceError(429, `The daily free AI allowance is used up: ${upstreamMessage}`, 'AI_FREE_QUOTA_EXHAUSTED');
         const retryAfter = response.headers.get('retry-after');
         throw new AiServiceError(429, `AI service rate limit reached. Please try again ${retryAfter ? `in ${retryAfter} seconds` : 'shortly'}.`, 'AI_RATE_LIMITED');
       }
@@ -129,6 +134,10 @@ export async function chatJson<T = unknown>(
   if (!rawText) throw new AiServiceError(502, 'The AI returned an empty response. Please try again.', 'AI_EMPTY_RESPONSE');
   if (choice?.finish_reason === 'length') {
     logger.warn('OpenRouter response truncated (finish_reason=length)');
+  }
+  // Defence in depth: a free call must report zero cost. Anything else is logged loudly.
+  if (freeOnly() && typeof body?.usage?.cost === 'number' && body.usage.cost > 0) {
+    logger.error(`AI_FREE_ONLY: OpenRouter reported a non-zero cost (${body.usage.cost}) for model ${body?.model || model}. Check the free model list.`);
   }
 
   return {

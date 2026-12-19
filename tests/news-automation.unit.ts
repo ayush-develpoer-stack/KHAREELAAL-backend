@@ -6,6 +6,14 @@ process.env.NODE_ENV = 'test';
 process.env.MONGODB_URI ||= 'mongodb://127.0.0.1:1/unit-test-not-used';
 process.env.JWT_SECRET ||= 'unit-test-secret-that-is-long-enough-123456';
 delete process.env.NEWS_FETCH_ALLOW_PRIVATE_HOSTS;
+// Zero-budget guard tests: a local stub stands in for OpenRouter (set before env is parsed).
+const FREE_STUB_PORT = 5099;
+process.env.OPENROUTER_API_KEY = 'unit-stub-key';
+process.env.OPENROUTER_BASE_URL = `http://127.0.0.1:${FREE_STUB_PORT}/v1`;
+process.env.OPENROUTER_MODEL = 'openai/gpt-4o-mini';
+process.env.AI_FREE_ONLY = 'true';
+process.env.OPENAI_API_KEY = 'unit-openai-key';
+delete process.env.GEMINI_FREE_TIER;
 
 let passed = 0;
 let failed = 0;
@@ -248,6 +256,84 @@ async function main() {
   check('licensed entries carry a licence reference', cat.SOURCE_CATALOG.filter((e) => e.rightsMode === 'licensed').every((e) => Boolean(e.licenseReference)));
   check('third-party publishers are discovery-only (metadata_only)', cat.SOURCE_CATALOG.filter((e) => e.trustLevel !== 'official').every((e) => e.rightsMode === 'metadata_only' || e.rightsMode === 'licensed'));
   check('RBI (no-modification terms) is not used as a generation source', cat.SOURCE_CATALOG.filter((e) => e.key.startsWith('rbi')).every((e) => e.rightsMode === 'metadata_only'));
+
+  console.log('All-India category geography guard');
+  const { regionalCategoryFix } = await import('../src/services/newsAutomation/topics');
+  const gc = [
+    { _id: 'mp', name: 'मध्य प्रदेश', slug: 'madhya-pradesh', englishName: 'Madhya Pradesh' },
+    { _id: 'in', name: 'भारत', slug: 'bharat', englishName: 'India' },
+    { _id: 'world', name: 'दुनिया', slug: 'duniya', englishName: 'World' },
+    { _id: 'sport', name: 'खेल', slug: 'khel', englishName: 'Sports' },
+    { _id: 'jile', name: 'जिले', slug: 'jile' },
+    { _id: 'bpl', name: 'भोपाल', slug: 'bhopal', isDistrict: true, parent: 'jile' },
+  ];
+  check('national story wrongly put under MP → भारत', regionalCategoryFix('mp', { text: 'पंचायत विकास सूचकांक पोर्टल पर नागरिक अपनी पंचायत का स्कोर देख सकते हैं' }, gc).categoryId === 'in');
+  check('story that names Madhya Pradesh stays under MP', regionalCategoryFix('mp', { text: 'मध्य प्रदेश सरकार ने नई योजना शुरू की' }, gc).categoryId === 'mp');
+  check('story naming an MP district stays under MP', regionalCategoryFix('mp', { text: 'भोपाल में नया पुल खुला' }, gc).categoryId === 'mp');
+  check('district category kept only when that district is named', regionalCategoryFix('bpl', { text: 'भोपाल नगर निगम ने बताया' }, gc).categoryId === 'bpl' && regionalCategoryFix('bpl', { text: 'Lucknow metro expands' }, gc).categoryId === 'in');
+  check('another state (Uttar Pradesh) → भारत when no "राज्य" category exists', regionalCategoryFix('mp', { text: 'उत्तर प्रदेश में नई मेट्रो लाइन शुरू' }, gc).categoryId === 'in');
+  check('international scope → दुनिया', regionalCategoryFix('mp', { text: 'NASA launches a new probe', scope: 'international' }, gc).categoryId === 'world');
+  check('a beat suggestion (sports) wins over the generic national category', regionalCategoryFix('mp', { text: 'भारत ने टेस्ट मैच जीता', suggested: 'sport' }, gc).categoryId === 'sport');
+  check('non-regional AI choices are never touched', regionalCategoryFix('sport', { text: 'anything' }, gc).categoryId === 'sport');
+
+  console.log('Zero budget: free models only, no paid calls');
+  const http = await import('node:http');
+  const seen: any[] = [];
+  let mode: 'ok' | 'quota' = 'ok';
+  const server = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', (c) => (body += c));
+    req.on('end', () => {
+      seen.push(JSON.parse(body || '{}'));
+      if (mode === 'quota') {
+        res.writeHead(429, { 'Content-Type': 'application/json' });
+        return res.end(JSON.stringify({ error: { message: 'Rate limit exceeded: free-models-per-day. Add 10 credits to unlock 1000 free model requests per day', code: 429 } }));
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ model: seen.at(-1).model, choices: [{ message: { content: '{"ok":true}' }, finish_reason: 'stop' }], usage: { prompt_tokens: 5, completion_tokens: 5, total_tokens: 10, cost: 0 } }));
+    });
+  });
+  await new Promise<void>((r) => server.listen(FREE_STUB_PORT, '127.0.0.1', () => r()));
+  const freeAi = await import('../src/services/freeAi');
+  const { chatJson } = await import('../src/services/openrouter.service');
+  const prov = await import('../src/services/newsAutomation/aiProviders');
+  const { priceFor } = await import('../src/services/newsAutomation/settings');
+  check('free-model detection: only ids ending ":free"', freeAi.isFreeOpenRouterModel('nvidia/nemotron-3.5-super-vl:free') && !freeAi.isFreeOpenRouterModel('openai/gpt-4o-mini') && !freeAi.isFreeOpenRouterModel('free/model'));
+  await chatJson([{ role: 'user', content: 'x' }], { model: 'openai/gpt-4o-mini' });
+  check('a paid model id is never sent: the free default model is used instead', seen.at(-1).model === 'nvidia/nemotron-3.5-super-vl:free', seen.at(-1).model);
+  check('fallback routing lists only free models', Array.isArray(seen.at(-1).models) && seen.at(-1).models.length >= 2 && seen.at(-1).models.every((m: string) => m.endsWith(':free')), seen.at(-1).models);
+  await chatJson([{ role: 'user', content: 'x' }]);
+  check('the server default (OPENROUTER_MODEL = a paid model) is also replaced', seen.at(-1).model.endsWith(':free'));
+  check('resolveProviderModel maps a paid OpenRouter model to the free one', prov.resolveProviderModel('openrouter', 'anthropic/claude-sonnet-5-5').model.endsWith(':free'));
+  check('paid direct providers are refused before any network call (OpenAI, Claude, Gemini without free-tier flag)', ['openai', 'anthropic', 'gemini'].every((p) => throwsCode(() => prov.resolveProviderModel(p as any, ''), 'AI_PAID_PROVIDER_BLOCKED')));
+  const before = seen.length;
+  let blocked = '';
+  try {
+    await prov.generateJson('openai', 'gpt-4o-mini', 's', 'u', 10);
+  } catch (e: any) {
+    blocked = e.code;
+  }
+  check('generateJson refuses a paid provider even when called directly (no request made)', blocked === 'AI_PAID_PROVIDER_BLOCKED' && seen.length === before, blocked);
+  check('free models are priced at $0 for the budget', JSON.stringify(priceFor({ modelPricing: [] } as any, 'openrouter', 'x/y:free')).includes('"inputPerMillion":0'));
+  mode = 'quota';
+  let quota = '';
+  try {
+    await chatJson([{ role: 'user', content: 'x' }]);
+  } catch (e: any) {
+    quota = e.code;
+  }
+  check('daily free allowance used up → AI_FREE_QUOTA_EXHAUSTED (drafting pauses, no paid fallback)', quota === 'AI_FREE_QUOTA_EXHAUSTED', quota);
+  const reset = freeAi.nextFreeQuotaReset(new Date('2026-12-19T18:00:00Z'));
+  check('quota pause lasts until just after the next UTC midnight', reset.toISOString() === '2026-12-20T00:05:00.000Z', reset.toISOString());
+  const aiImg = await import('../src/services/newsAutomation/images/aiImage');
+  let imgCode = '';
+  try {
+    await aiImg.generateAiImage('openrouter', 'x', 'p', { aspectRatio: '16:9', quality: 'standard' });
+  } catch (e: any) {
+    imgCode = e.code;
+  }
+  check('AI images (paid everywhere) are refused in zero-budget mode', imgCode === 'IMAGE_PAID_BLOCKED' && !aiImg.aiImageProviderConfigured('openrouter'), imgCode);
+  server.close();
 
   console.log(`\n${passed} passed, ${failed} failed`);
   process.exit(failed ? 1 : 0);

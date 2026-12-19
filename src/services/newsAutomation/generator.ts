@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import {
   AIUsageLogModel,
+  AutomationSettingsModel,
   ArticleModel,
   CategoryModel,
   GENERATION_RIGHTS,
@@ -19,10 +20,11 @@ import { recordHistory, type WorkflowActor } from '../publish.service';
 import { generateJson, resolveProviderModel } from './aiProviders';
 import { raiseAlert } from './alerts';
 import { featuredImageAfterDraft } from './images';
+import { nextFreeQuotaReset } from '../freeAi';
 import { autoPublishAfterDraft, type AutoPublishDecision } from './autoPublish';
 import { checkClaims, type MaterialSource } from './factCheck';
 import { suggestInternalLinks } from './internalLinks';
-import { activeCategories } from './topics';
+import { activeCategories, regionalCategoryFixFromDb } from './topics';
 import { WORKER_ID } from './fetcher';
 import { precheckCluster, SENSITIVE_TOPICS, type ClusterMember } from './sensitivity';
 import { estimateCost, getAutomationSettings, priceFor, reserveGeneration } from './settings';
@@ -330,6 +332,14 @@ async function generateClaimedItem(item: NewsItemDocument): Promise<GenerationOu
   }
 
   if (!output || !result || !price) {
+    // Free allowance used up: pause drafting until the reset; the story keeps its place (attempt not counted).
+    if (lastCode === 'AI_FREE_QUOTA_EXHAUSTED') {
+      const until = nextFreeQuotaReset();
+      await AutomationSettingsModel.updateOne({ key: 'news' }, { $set: { aiQuotaPausedUntil: until, aiQuotaPausedReason: lastMessage.slice(0, 300) } });
+      await finish(item, { status: 'queued', nextAttemptAt: until, attempts: Math.max(0, item.attempts - 1), lastError: `Free AI allowance used up; drafting resumes after ${until.toISOString()}.` });
+      void raiseAlert('ai-free-quota', 'Free AI allowance used up', `Drafting is paused until ${until.toISOString()} (UTC). Discovered stories are kept and drafted afterwards. No paid model is used.`);
+      return 'requeued';
+    }
     const transient = TRANSIENT.has(lastCode) && item.attempts < MAX_ATTEMPTS;
     const summary = failures.join(' | ').slice(0, 900) || lastMessage;
     await finish(
@@ -397,6 +407,17 @@ async function generateClaimedItem(item: NewsItemDocument): Promise<GenerationOu
   if (!categoryId) {
     await finish(item, { status: 'failed', lastError: 'No category is available. Create a category first.' });
     return 'failed';
+  }
+  // Geography guard: national / other-state / international stories are not filed under Madhya Pradesh.
+  const sourceScope = (await NewsSourceModel.findById(item.source).select('scope').lean())?.scope;
+  const geo = await regionalCategoryFixFromDb(categoryId, {
+    text: [...members.map((m) => `${m.title} ${m.description || ''}`), output.hi.headline, output.hi.summary, output.en.headline, output.en.summary].join(' \n '),
+    scope: sourceScope,
+    suggested,
+  });
+  if (geo.note) {
+    categoryId = geo.categoryId;
+    verificationNotes.push(geo.note);
   }
 
   const slugBase = slugify(output.slug);

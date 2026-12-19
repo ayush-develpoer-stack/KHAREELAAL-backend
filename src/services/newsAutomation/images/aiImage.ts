@@ -181,9 +181,12 @@ export function defaultImageModel(provider: AiImageProvider): string {
 }
 
 export function aiImageProviderConfigured(provider: AiImageProvider): boolean {
+  if (env.AI_FREE_ONLY) return false;
   return provider === 'openai' ? Boolean(env.OPENAI_API_KEY) : Boolean(env.OPENROUTER_API_KEY);
 }
 
 export async function generateAiImage(provider: AiImageProvider, model: string, prompt: string, opts: { aspectRatio: string; quality: 'standard' | 'high' }): Promise<AiImageResult> {
+  // Zero budget: no image model is free (OpenRouter image output needs paid credit; OpenAI is paid).
+  if (env.AI_FREE_ONLY) throw new ApiError(402, 'AI illustrations are paid on every available provider and AI_FREE_ONLY is on: none are generated.', 'IMAGE_PAID_BLOCKED');
   return provider === 'openai' ? generateOpenAI(model, prompt, opts.aspectRatio, opts.quality) : generateOpenRouter(model, prompt, opts.aspectRatio);
 }

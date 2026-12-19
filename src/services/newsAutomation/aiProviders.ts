@@ -4,6 +4,7 @@ import type { AiProvider } from '../../models';
 import { ApiError } from '../../utils/ApiError';
 import { logger } from '../../utils/logger';
 import { chatJson } from '../openrouter.service';
+import { freeModelFor, freeOnly, providerAllowed } from '../freeAi';
 
 /**
  * One interface over the AI providers the newsroom may use for automated drafts.
@@ -17,11 +18,13 @@ export interface ProviderInfo {
   configured: boolean;
   envVar: string;
   defaultModel: string;
+  /** Zero-budget mode: only free models of this provider are used. */
+  free?: boolean;
 }
 
 export function listProviders(): ProviderInfo[] {
   return [
-    { provider: 'openrouter', label: 'OpenRouter (existing configuration; Claude, GPT and Gemini models)', configured: env.openRouterConfigured, envVar: 'OPENROUTER_API_KEY', defaultModel: env.OPENROUTER_MODEL },
+    { provider: 'openrouter', label: freeOnly() ? 'OpenRouter — free models only (":free")' : 'OpenRouter (existing configuration; Claude, GPT and Gemini models)', configured: env.openRouterConfigured, envVar: 'OPENROUTER_API_KEY', defaultModel: freeOnly() ? env.OPENROUTER_FREE_MODEL : env.OPENROUTER_MODEL, free: freeOnly() || undefined },
     { provider: 'anthropic', label: 'Claude API (Anthropic, direct)', configured: Boolean(env.ANTHROPIC_API_KEY), envVar: 'ANTHROPIC_API_KEY', defaultModel: 'claude-opus-5-5' },
     { provider: 'openai', label: 'OpenAI API (direct)', configured: Boolean(env.OPENAI_API_KEY), envVar: 'OPENAI_API_KEY', defaultModel: env.OPENAI_MODEL },
     { provider: 'gemini', label: 'Gemini API (Google, direct)', configured: Boolean(env.GEMINI_API_KEY), envVar: 'GEMINI_API_KEY', defaultModel: env.GEMINI_MODEL },
@@ -31,8 +34,11 @@ export function listProviders(): ProviderInfo[] {
 export function resolveProviderModel(provider: AiProvider, model?: string | null): { provider: AiProvider; model: string } {
   const info = listProviders().find((p) => p.provider === provider);
   if (!info) throw new ApiError(400, `Unknown AI provider "${provider}"`, 'AI_PROVIDER_UNKNOWN');
+  // Zero budget: paid providers are never called (no silent paid fallback either).
+  if (!providerAllowed(provider)) throw new ApiError(402, `${info.label} is a paid API and AI_FREE_ONLY is on: it is never called.`, 'AI_PAID_PROVIDER_BLOCKED');
   if (!info.configured) throw new ApiError(503, `The AI provider "${info.label}" is not configured. Set ${info.envVar} on the server.`, 'AI_NOT_CONFIGURED');
-  return { provider, model: (model || '').trim() || info.defaultModel };
+  const chosen = (model || '').trim() || info.defaultModel;
+  return { provider, model: provider === 'openrouter' ? freeModelFor(chosen) : chosen };
 }
 
 export interface GenerateResult {
@@ -223,6 +229,7 @@ async function callGemini(model: string, system: string, user: string, maxTokens
 /* ---------------- Dispatcher ---------------- */
 
 export async function generateJson(provider: AiProvider, model: string, system: string, user: string, maxTokens: number): Promise<GenerateResult> {
+  if (!providerAllowed(provider)) throw new ApiError(402, `${provider} is a paid API and AI_FREE_ONLY is on: it is never called.`, 'AI_PAID_PROVIDER_BLOCKED');
   switch (provider) {
     case 'openrouter': {
       const r = await chatJson([{ role: 'system', content: system }, { role: 'user', content: user }], { model, maxTokens, temperature: 0.3 });

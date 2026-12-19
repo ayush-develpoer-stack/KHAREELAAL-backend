@@ -43,7 +43,7 @@ export interface CatalogEntry {
   note?: string;
 }
 
-export const CATALOG_VERSION = '2026-12-19.1';
+export const CATALOG_VERSION = '2026-12-19.2';
 
 export const SOURCE_CATALOG: CatalogEntry[] = [
   /* ---- Official, reuse permitted with acknowledgement ---- */
@@ -153,6 +153,44 @@ export const SOURCE_CATALOG: CatalogEntry[] = [
       ['bhaskar-national', 'दैनिक भास्कर — देश', 'https://www.bhaskar.com/rss-v1--category-1061.xml', 'https://www.bhaskar.com/national/', 'hi', ['national'], 'national', '', 'medium', 'दैनिक भास्कर'],
       ['abplive-hi', 'ABP Live हिंदी', 'https://www.abplive.com/home/feed', 'https://www.abplive.com/', 'hi', ['national'], 'national', '', 'medium', 'ABP Live'],
       ['fpj-bhopal', 'Free Press Journal — Bhopal', 'https://www.freepressjournal.in/stories.rss?section=bhopal', 'https://www.freepressjournal.in/bhopal', 'en', ['city', 'state'], 'local', 'भोपाल', 'medium', 'Free Press Journal'],
+      /* All-India coverage (feeds tested 2026-12-19; headline + link discovery only) */
+      ['amarujala-india', 'अमर उजाला — देश', 'https://www.amarujala.com/rss/india-news.xml', 'https://www.amarujala.com/india-news', 'hi', ['national'], 'national', '', 'medium', 'अमर उजाला'],
+      ['amarujala-up', 'अमर उजाला — उत्तर प्रदेश', 'https://www.amarujala.com/rss/uttar-pradesh.xml', 'https://www.amarujala.com/uttar-pradesh', 'hi', ['state'], 'state', 'उत्तर प्रदेश', 'medium', 'अमर उजाला'],
+      ['amarujala-rajasthan', 'अमर उजाला — राजस्थान', 'https://www.amarujala.com/rss/rajasthan.xml', 'https://www.amarujala.com/rajasthan', 'hi', ['state'], 'state', 'राजस्थान', 'medium', 'अमर उजाला'],
+      ['amarujala-bihar', 'अमर उजाला — बिहार', 'https://www.amarujala.com/rss/bihar.xml', 'https://www.amarujala.com/bihar', 'hi', ['state'], 'state', 'बिहार', 'medium', 'अमर उजाला'],
+      ['amarujala-delhi', 'अमर उजाला — दिल्ली-एनसीआर', 'https://www.amarujala.com/rss/delhi-ncr.xml', 'https://www.amarujala.com/delhi-ncr', 'hi', ['state', 'city'], 'state', 'दिल्ली', 'medium', 'अमर उजाला'],
+      ['amarujala-uttarakhand', 'अमर उजाला — उत्तराखंड', 'https://www.amarujala.com/rss/uttarakhand.xml', 'https://www.amarujala.com/uttarakhand', 'hi', ['state'], 'state', 'उत्तराखंड', 'medium', 'अमर उजाला'],
+      ['amarujala-haryana', 'अमर उजाला — हरियाणा', 'https://www.amarujala.com/rss/haryana.xml', 'https://www.amarujala.com/haryana', 'hi', ['state'], 'state', 'हरियाणा', 'medium', 'अमर उजाला'],
+      ['amarujala-punjab', 'अमर उजाला — पंजाब', 'https://www.amarujala.com/rss/punjab.xml', 'https://www.amarujala.com/punjab', 'hi', ['state'], 'state', 'पंजाब', 'medium', 'अमर उजाला'],
+      ['amarujala-himachal', 'अमर उजाला — हिमाचल प्रदेश', 'https://www.amarujala.com/rss/himachal-pradesh.xml', 'https://www.amarujala.com/himachal-pradesh', 'hi', ['state'], 'state', 'हिमाचल प्रदेश', 'medium', 'अमर उजाला'],
+      ['amarujala-jk', 'अमर उजाला — जम्मू-कश्मीर', 'https://www.amarujala.com/rss/jammu-and-kashmir.xml', 'https://www.amarujala.com/jammu-and-kashmir', 'hi', ['state'], 'state', 'जम्मू-कश्मीर', 'medium', 'अमर उजाला'],
+      ['amarujala-chhattisgarh', 'अमर उजाला — छत्तीसगढ़', 'https://www.amarujala.com/rss/chhattisgarh.xml', 'https://www.amarujala.com/chhattisgarh', 'hi', ['state'], 'state', 'छत्तीसगढ़', 'medium', 'अमर उजाला'],
+      ['amarujala-jharkhand', 'अमर उजाला — झारखंड', 'https://www.amarujala.com/rss/jharkhand.xml', 'https://www.amarujala.com/jharkhand', 'hi', ['state'], 'state', 'झारखंड', 'medium', 'अमर उजाला'],
+      ['amarujala-business', 'अमर उजाला — कारोबार', 'https://www.amarujala.com/rss/business.xml', 'https://www.amarujala.com/business', 'hi', ['business'], 'national', '', 'medium', 'अमर उजाला'],
+      ['amarujala-sports', 'अमर उजाला — खेल', 'https://www.amarujala.com/rss/sports.xml', 'https://www.amarujala.com/sports', 'hi', ['sports'], 'national', '', 'medium', 'अमर उजाला'],
+      ['amarujala-education', 'अमर उजाला — शिक्षा', 'https://www.amarujala.com/rss/education.xml', 'https://www.amarujala.com/education', 'hi', ['education'], 'national', '', 'medium', 'अमर उजाला'],
+      ['amarujala-entertainment', 'अमर उजाला — मनोरंजन', 'https://www.amarujala.com/rss/entertainment.xml', 'https://www.amarujala.com/entertainment', 'hi', ['entertainment'], 'national', '', 'medium', 'अमर उजाला'],
+      ['amarujala-tech', 'अमर उजाला — टेक्नोलॉजी', 'https://www.amarujala.com/rss/technology.xml', 'https://www.amarujala.com/technology', 'hi', ['technology'], 'national', '', 'medium', 'अमर उजाला'],
+      ['amarujala-world', 'अमर उजाला — दुनिया', 'https://www.amarujala.com/rss/world.xml', 'https://www.amarujala.com/world', 'hi', ['international'], 'international', '', 'medium', 'अमर उजाला'],
+      ['ndtv-khabar', 'NDTV इंडिया (हिंदी)', 'https://feeds.feedburner.com/ndtvkhabar-latest', 'https://ndtv.in/', 'hi', ['national'], 'national', '', 'high', 'NDTV इंडिया'],
+      ['aajtak', 'आज तक', 'https://www.aajtak.in/rssfeeds/?id=home', 'https://www.aajtak.in/', 'hi', ['national'], 'national', '', 'medium', 'आज तक'],
+      ['thehindu-national', 'The Hindu — National', 'https://www.thehindu.com/news/national/feeder/default.rss', 'https://www.thehindu.com/news/national/', 'en', ['national'], 'national', '', 'high', 'The Hindu'],
+      ['thehindu-kerala', 'The Hindu — Kerala', 'https://www.thehindu.com/news/national/kerala/feeder/default.rss', 'https://www.thehindu.com/news/national/kerala/', 'en', ['state'], 'state', 'केरल', 'high', 'The Hindu'],
+      ['thehindu-tamilnadu', 'The Hindu — Tamil Nadu', 'https://www.thehindu.com/news/national/tamil-nadu/feeder/default.rss', 'https://www.thehindu.com/news/national/tamil-nadu/', 'en', ['state'], 'state', 'तमिलनाडु', 'high', 'The Hindu'],
+      ['thehindu-karnataka', 'The Hindu — Karnataka', 'https://www.thehindu.com/news/national/karnataka/feeder/default.rss', 'https://www.thehindu.com/news/national/karnataka/', 'en', ['state'], 'state', 'कर्नाटक', 'high', 'The Hindu'],
+      ['thehindu-andhra', 'The Hindu — Andhra Pradesh', 'https://www.thehindu.com/news/national/andhra-pradesh/feeder/default.rss', 'https://www.thehindu.com/news/national/andhra-pradesh/', 'en', ['state'], 'state', 'आंध्र प्रदेश', 'high', 'The Hindu'],
+      ['thehindu-telangana', 'The Hindu — Telangana', 'https://www.thehindu.com/news/national/telangana/feeder/default.rss', 'https://www.thehindu.com/news/national/telangana/', 'en', ['state'], 'state', 'तेलंगाना', 'high', 'The Hindu'],
+      ['thehindu-otherstates', 'The Hindu — Other States', 'https://www.thehindu.com/news/national/other-states/feeder/default.rss', 'https://www.thehindu.com/news/national/other-states/', 'en', ['state'], 'state', '', 'high', 'The Hindu'],
+      ['thehindu-business', 'The Hindu — Business', 'https://www.thehindu.com/business/feeder/default.rss', 'https://www.thehindu.com/business/', 'en', ['business'], 'national', '', 'high', 'The Hindu'],
+      ['thehindu-scitech', 'The Hindu — Science & Technology', 'https://www.thehindu.com/sci-tech/feeder/default.rss', 'https://www.thehindu.com/sci-tech/', 'en', ['technology'], 'national', '', 'high', 'The Hindu'],
+      ['indianexpress-india', 'The Indian Express — India', 'https://indianexpress.com/section/india/feed/', 'https://indianexpress.com/section/india/', 'en', ['national'], 'national', '', 'high', 'The Indian Express'],
+      ['ht-india', 'Hindustan Times — India', 'https://www.hindustantimes.com/feeds/rss/india-news/rssfeed.xml', 'https://www.hindustantimes.com/india-news', 'en', ['national'], 'national', '', 'medium', 'Hindustan Times'],
+      ['ndtv-india-en', 'NDTV — India', 'https://feeds.feedburner.com/ndtvnews-india-news', 'https://www.ndtv.com/india', 'en', ['national'], 'national', '', 'high', 'NDTV'],
+      ['eastmojo', 'EastMojo — Northeast India', 'https://www.eastmojo.com/feed/', 'https://www.eastmojo.com/', 'en', ['state'], 'state', 'पूर्वोत्तर', 'medium', 'EastMojo'],
+      ['livemint-economy', 'Mint — Economy', 'https://www.livemint.com/rss/economy', 'https://www.livemint.com/economy', 'en', ['business'], 'national', '', 'high', 'Mint'],
+      ['inc42', 'Inc42 — Startups', 'https://inc42.com/feed/', 'https://inc42.com/', 'en', ['business', 'technology'], 'national', '', 'medium', 'Inc42'],
+      ['sportstar', 'Sportstar', 'https://sportstar.thehindu.com/feeder/default.rss', 'https://sportstar.thehindu.com/', 'en', ['sports'], 'national', '', 'high', 'Sportstar'],
+      ['espncricinfo', 'ESPNcricinfo', 'https://www.espncricinfo.com/rss/content/story/feeds/0.xml', 'https://www.espncricinfo.com/', 'en', ['sports'], 'international', '', 'high', 'ESPNcricinfo'],
     ] as const
   ).map(
     ([key, name, feedUrl, homepageUrl, language, topics, scope, region, trustLevel, attributionName]): CatalogEntry => ({
@@ -165,7 +203,7 @@ export const SOURCE_CATALOG: CatalogEntry[] = [
       topics: [...topics],
       scope,
       region,
-      priority: scope === 'local' || scope === 'state' ? 6 : 4,
+      priority: scope === 'local' ? 6 : scope === 'state' || scope === 'national' ? 5 : 4,
       trustLevel,
       rightsMode: 'metadata_only',
       attributionName,

@@ -523,6 +523,8 @@ const serverEnv = {
   WIKIMEDIA_API_URL: `http://127.0.0.1:${STUB_PORT}/commons/api.php`,
   IMAGE_HTTP_TIMEOUT_MS: '5000',
   SOURCE_CATALOG_AUTO_SYNC: 'false',
+  // These suites exercise the provider stubs (incl. paid-provider paths); the zero-budget guard has its own unit tests.
+  AI_FREE_ONLY: 'false',
 };
 // A server left over from an aborted run would silently answer instead of a fresh one.
 if (await fetch(`http://127.0.0.1:${API_PORT}/api/health`).then(() => true, () => false)) {

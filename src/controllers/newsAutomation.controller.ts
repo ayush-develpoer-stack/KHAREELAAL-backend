@@ -15,6 +15,7 @@ import { aiImageProviderConfigured, defaultImageModel } from '../services/newsAu
 import { licensedProviderConfigured } from '../services/newsAutomation/images/licensed';
 import { catalogStatus, syncCatalog } from '../services/newsAutomation/sourceCatalog';
 import { socialOverview } from '../services/social/social.service';
+import { isFreeOpenRouterModel, providerAllowed } from '../services/freeAi';
 import { ImageAssetModel } from '../models';
 import { autoPublishedToday } from '../services/newsAutomation/autoPublish';
 import { hasPermission } from '../services/rbac.service';
@@ -58,6 +59,7 @@ export async function overview(_req: Request, res: Response) {
     worker,
     usage,
     sources: { total: sources, enabled: enabledSources, withErrors: sourceErrors, lastSuccessAt: lastSuccess?.lastSuccessAt || null, lastSuccessName: lastSuccess?.name || '', storiesDiscovered: discovered[0]?.total || 0 },
+    ai: { freeOnly: env.AI_FREE_ONLY, quotaPausedUntil: settings.aiQuotaPausedUntil && new Date(settings.aiQuotaPausedUntil) > new Date() ? settings.aiQuotaPausedUntil : null, quotaPausedReason: settings.aiQuotaPausedReason || '', freeModel: env.OPENROUTER_FREE_MODEL },
     images: { ...images, enabled: settings.imagesEnabled, aiEnabled: settings.aiImagesEnabled, strategy: settings.imageStrategy, provider: settings.aiImageProvider, providerConfigured: aiImageProviderConfigured(settings.aiImageProvider as any) },
     // Status only (the full social settings stay behind the social.* permissions).
     social: social
@@ -337,6 +339,13 @@ export async function updateSettings(req: Request, res: Response) {
   if (body.paused !== undefined && body.paused !== settings.paused) {
     body.pausedAt = body.paused ? new Date() : null;
     body.pausedBy = body.paused ? req.user!.id : null;
+  }
+  if (env.AI_FREE_ONLY) {
+    if (body.aiImagesEnabled === true) throw ApiError.badRequest('AI illustrations are paid on every available provider; AI_FREE_ONLY is on. Use licensed photos.');
+    for (const [p, m] of [[body.aiProvider, body.aiModel], [body.fallbackProvider, body.fallbackModel]] as const) {
+      if (p && !providerAllowed(p)) throw ApiError.badRequest(`${p} is a paid API; AI_FREE_ONLY allows only free OpenRouter models${env.GEMINI_FREE_TIER ? ' and the free-tier Gemini key' : ''}.`);
+      if ((p || 'openrouter') === 'openrouter' && m && !isFreeOpenRouterModel(m)) throw ApiError.badRequest(`"${m}" is not a free model. Use a model id ending in ":free" (e.g. ${env.OPENROUTER_FREE_MODEL}).`);
+    }
   }
   const primary = body.aiProvider ?? settings.aiProvider;
   const primaryModel = body.aiModel ?? settings.aiModel;

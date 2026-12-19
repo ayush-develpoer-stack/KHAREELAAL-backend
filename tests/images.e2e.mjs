@@ -174,6 +174,19 @@ async function main() {
   check('relevance checks are logged as AI calls (count toward limits and budget)', relLog >= 2, relLog);
   const okAsset = await db.collection('imageassets').findOne({ article: new ObjectId(A), status: 'success' });
   check('approved photo records the AI relevance note', /AI check/.test(okAsset?.relevanceNote || ''), okAsset?.relevanceNote);
+  // ₹0 budget: a free (":free", $0) model must still work; only the daily call count applies.
+  await admin.call('PUT', `${NA}/settings`, { body: { aiModel: 'stub/free-model:free', dailyBudgetUsd: 0, monthlyBudgetUsd: 0 } });
+  const Z = await mkArticle('z');
+  const relBefore = await db.collection('aiusagelogs').countDocuments({ action: 'image_relevance', success: true });
+  const rz = await admin.call('POST', `${NA}/articles/${Z}/image`, { body: { mode: 'licensed' } });
+  const zLog = await db.collection('aiusagelogs').find({ action: 'image_relevance', success: true }).sort({ createdAt: -1 }).limit(1).toArray();
+  const relAfter = await db.collection('aiusagelogs').countDocuments({ action: 'image_relevance', success: true });
+  check('₹0 budget + free model: relevance check still runs at $0 (zero-cost calls are not blocked by money budgets)', rz.json?.data?.status === 'assigned' && relAfter === relBefore + 1 && !zLog[0]?.costUsd, { s: rz.json?.data?.status, relBefore, relAfter, cost: zLog[0]?.costUsd });
+  const paidAtZero = await admin.call('PUT', `${NA}/settings`, { body: { aiModel: 'stub/model' } });
+  const Y = await mkArticle('y');
+  const ry = await admin.call('POST', `${NA}/articles/${Y}/image`, { body: { mode: 'licensed' } });
+  check('₹0 budget + priced model: the call is refused by the budget (no spend)', paidAtZero.status === 200 && ry.json?.data?.status === 'pending' && ry.json.data.attempts.some((x) => /budget/i.test(x.message)), ry.json?.data);
+  await admin.call('PUT', `${NA}/settings`, { body: { dailyBudgetUsd: 50, monthlyBudgetUsd: 500 } });
   await admin.call('PUT', `${NA}/settings`, { body: { aiGenerationEnabled: false } });
   const X = await mkArticle('x');
   const rx = await admin.call('POST', `${NA}/articles/${X}/image`, { body: { mode: 'licensed' } });

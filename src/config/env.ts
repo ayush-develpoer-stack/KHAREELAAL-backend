@@ -55,6 +55,19 @@ const schema = z.object({
   OPENAI_MODEL: z.string().default('gpt-4o-mini'),
   /** OpenAI-compatible endpoint (default: OpenAI). Server configuration only; never settable from the admin. */
   OPENAI_BASE_URL: z.string().url().default('https://api.openai.com/v1'),
+  /** Zero-budget mode: only verified-free AI models are ever called (see services/freeAi.ts). Default ON. */
+  AI_FREE_ONLY: z
+    .string()
+    .optional()
+    .transform((v) => v !== 'false'),
+  /** Free OpenRouter models (ids ending in ":free"), verified 2026-12-19: $0 price, Hindi JSON output works. */
+  OPENROUTER_FREE_MODEL: z.string().default('nvidia/nemotron-3.5-super-vl:free'),
+  OPENROUTER_FREE_FALLBACK_MODELS: z.string().default('prime-intellect/intellect-4:free,google/gemma-4-31b-it:free'),
+  /** Set true only for a Google AI Studio key on a project WITHOUT billing (free tier). */
+  GEMINI_FREE_TIER: z
+    .string()
+    .optional()
+    .transform((v) => v === 'true'),
   /* Featured images: AI illustration models and licensed photo libraries (all optional). */
   OPENROUTER_IMAGE_MODEL: z.string().default('google/gemini-nano-banana-2.1'),
   OPENAI_IMAGE_MODEL: z.string().default('gpt-image-1'),

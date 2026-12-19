@@ -39,6 +39,8 @@ export function istMonthStart(date = new Date()): Date {
 }
 
 export function priceFor(settings: AutomationSettingsDoc, provider: AiProvider, model: string) {
+  // Free OpenRouter models cost nothing (verified $0 catalogue price; calls also report usage.cost = 0).
+  if (provider === 'openrouter' && /:free$/.test(model)) return { provider, model, inputPerMillion: 0, outputPerMillion: 0 };
   const list = (settings.modelPricing || []) as { provider: string; model: string; inputPerMillion: number; outputPerMillion: number }[];
   return list.find((p) => p.provider === provider && p.model === model) || list.find((p) => p.provider === provider && model.startsWith(p.model)) || null;
 }
@@ -87,6 +89,8 @@ export async function reserveGeneration(settings: AutomationSettingsDoc, worstCa
   }
   const release = () => AutomationCounterModel.updateOne({ key, count: { $gt: 0 } }, { $inc: { count: -1 } }).then(() => undefined);
   try {
+    // A free model costs nothing: only the daily call count applies (a ₹0 budget must not block free calls).
+    if (worstCaseUsd <= 0) return { release };
     const [today, month] = await Promise.all([spentUsd(istDayStart()), spentUsd(istMonthStart())]);
     if (today + worstCaseUsd > settings.dailyBudgetUsd) {
       throw new ApiError(429, `Daily AI budget would be exceeded ($${today.toFixed(4)} spent of $${settings.dailyBudgetUsd}; this draft may cost up to $${worstCaseUsd.toFixed(4)}).`, 'LIMIT_REACHED');
