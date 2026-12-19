@@ -76,6 +76,82 @@ export function detectSensitivity(text: string): SensitiveTopic[] {
   });
 }
 
+/* ------------------------------------------------------------------------------------------------
+ * Routine public notices from approved official catalog sources (e.g. MyGov contests).
+ *
+ * The AI is told "when unsure, include it", so it labels almost every government notice "politics".
+ * An AI-only "politics" label (one the deterministic keyword screen did NOT find) may be set aside,
+ * and only when ALL of these hold:
+ *   1. every story in the cluster comes from an approved official public catalog source;
+ *   2. a source headline is clearly a contest, quiz, winner announcement or call for suggestions;
+ *   3. the keyword screen finds no politics / elections / communal / allegation term anywhere;
+ *   4. no political statement or campaign marker appears (Mann Ki Baat, party, leader, vote, rally...).
+ * Nothing else changes: every other sensitive topic, the politics beat and all evidence and quality
+ * rules still apply. The exemption never adds publishability by itself.
+ * ---------------------------------------------------------------------------------------------- */
+
+/** Catalog keys of official sources whose routine notices may use the exemption. */
+export const ROUTINE_NOTICE_CATALOG_KEYS = ['mygov-hi', 'mygov-en'] as const;
+
+const ROUTINE_NOTICE_EN: RegExp[] = [
+  /\bcontests?\b/i,
+  /\bcompetitions?\b/i,
+  /\bquiz(zes)?\b/i,
+  /\bchallenge\b/i,
+  /\bwinners?\s+announce/i,
+  /\bannounce\w*\s+(of\s+)?(the\s+)?winners?\b/i,
+  /\binvit\w*\s+(ideas|suggestions|comments|inputs|entries|nominations|feedback)\b/i,
+  /\b(ideas|suggestions|comments|inputs|entries)\s+(are\s+)?invited\b/i,
+  /\bsuggest\s+ideas\b/i,
+];
+const ROUTINE_NOTICE_HI = ['प्रतियोगिता', 'क्विज़', 'क्विज', 'प्रश्नोत्तरी', 'विजेता', 'सुझाव आमंत्रित', 'विचार आमंत्रित', 'सुझाव मांगे', 'सुझाव माँगे', 'प्रविष्टियाँ आमंत्रित', 'प्रविष्टियां आमंत्रित'];
+
+/** Political statements / campaigns that keep a notice in review even if no keyword fired. */
+const POLITICAL_MARKERS_EN = [
+  'mann ki baat', 'mkb', 'modi', 'rally', 'rallies', 'manifesto', 'vote', 'votes', 'voting', 'voter', 'voters',
+  'campaign trail', 'political', 'party', 'parties', 'aap', 'samajwadi', 'bsp', 'tmc', 'dmk', 'shiv sena', 'leader of',
+];
+const POLITICAL_MARKERS_HI = ['मन की बात', 'मोदी', 'रैली', 'घोषणापत्र', 'घोषणा पत्र', 'वोट', 'मतदाता', 'नेता', 'चुनाव प्रचार', 'राजनीतिक', 'दल के', 'पार्टी'];
+
+/** Topics whose keyword hit always blocks the exemption. */
+const EXEMPTION_BLOCKING_TOPICS: SensitiveTopic[] = ['politics', 'elections', 'communal', 'allegations'];
+
+const hasEnWord = (text: string, w: string) => new RegExp(`\\b${w.replace(/ /g, '\\s+')}\\b`, 'i').test(text);
+
+export function isRoutinePublicNoticeTitle(title: string): boolean {
+  const t = (title || '').toLowerCase();
+  return ROUTINE_NOTICE_EN.some((r) => r.test(t)) || ROUTINE_NOTICE_HI.some((w) => t.includes(w));
+}
+
+export function politicalMarkers(text: string): string[] {
+  const t = (text || '').toLowerCase();
+  return [...POLITICAL_MARKERS_HI.filter((w) => t.includes(w)), ...POLITICAL_MARKERS_EN.filter((w) => hasEnWord(t, w))];
+}
+
+export interface RoutineNoticeInput {
+  /** One entry per story in the cluster. */
+  sources: { catalogKey?: string | null; rightsMode?: string; title: string; description?: string }[];
+  /** Generated article text (Hindi + English) and category names. */
+  articleText: string;
+}
+
+/** Decides whether an AI-only "politics" label may be set aside. Pure: no database, no network. */
+export function routinePublicNoticeExemption(input: RoutineNoticeInput): { exempt: boolean; reason: string } {
+  const { sources, articleText } = input;
+  if (!sources.length) return { exempt: false, reason: 'No source story.' };
+  const approved = sources.every(
+    (s) => s.rightsMode === 'official_public' && !!s.catalogKey && (ROUTINE_NOTICE_CATALOG_KEYS as readonly string[]).includes(s.catalogKey),
+  );
+  if (!approved) return { exempt: false, reason: 'Not every source is an approved official catalog source.' };
+  if (!sources.some((s) => isRoutinePublicNoticeTitle(s.title))) return { exempt: false, reason: 'The source headline is not a contest, quiz, winner announcement or call for suggestions.' };
+  const allText = [...sources.map((s) => `${s.title}\n${s.description || ''}`), articleText].join('\n');
+  const blocking = detectSensitivity(allText).filter((t) => EXEMPTION_BLOCKING_TOPICS.includes(t));
+  if (blocking.length) return { exempt: false, reason: `Keyword screen found: ${blocking.join(', ')}.` };
+  const markers = politicalMarkers(allText);
+  if (markers.length) return { exempt: false, reason: `Political marker(s): ${[...new Set(markers)].slice(0, 5).join(', ')}.` };
+  return { exempt: true, reason: 'Routine public notice from an approved official source; no political, election, communal or allegation term found.' };
+}
+
 export interface ClusterMember {
   sourceName: string;
   source: string;

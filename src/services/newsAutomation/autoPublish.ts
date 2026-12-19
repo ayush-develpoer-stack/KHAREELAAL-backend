@@ -1,12 +1,12 @@
 import { Types } from 'mongoose';
-import { ArticleModel, AutomationCounterModel, CategoryModel, GENERATION_RIGHTS, NewsItemModel } from '../../models';
+import { ArticleModel, AutomationCounterModel, CategoryModel, GENERATION_RIGHTS, NewsItemModel, NewsSourceModel } from '../../models';
 import { logger } from '../../utils/logger';
 import { docToPlainText, type RichDoc } from '../../utils/richText';
 import { notifyPermission } from '../notification.service';
 import { recordHistory } from '../publish.service';
 import { onArticlePublished } from '../social/social.service';
 import { normalizeTitle, titleSimilarity } from './dedupe';
-import { detectSensitivity, SENSITIVE_TOPICS } from './sensitivity';
+import { detectSensitivity, routinePublicNoticeExemption, SENSITIVE_TOPICS } from './sensitivity';
 import { getAutomationSettings, istDay, type AutomationSettingsDoc } from './settings';
 
 /**
@@ -94,6 +94,24 @@ function check(group: CheckGroup, key: string, label: string, passed: boolean, d
   return { group, key, label, passed, detail };
 }
 
+/**
+ * Routine-notice exemption for a story cluster (see sensitivity.ts): looks up the sources' catalog keys.
+ * Used at draft time (fact-check status) and here (auto-publishing policy), so both apply the same rule.
+ */
+export async function routineNoticeExemptionForCluster(
+  members: { source: unknown; rightsMode: string; title: string; description?: string | null }[],
+  articleText: string,
+): Promise<{ exempt: boolean; reason: string }> {
+  if (!members.length) return { exempt: false, reason: 'No source story.' };
+  const sourceIds = [...new Set(members.map((m) => String(m.source)))];
+  const sourceDocs = await NewsSourceModel.find({ _id: { $in: sourceIds } }).select('catalogKey').lean();
+  const keyById = new Map(sourceDocs.map((s) => [String(s._id), (s as { catalogKey?: string }).catalogKey || '']));
+  return routinePublicNoticeExemption({
+    sources: members.map((m) => ({ catalogKey: keyById.get(String(m.source)), rightsMode: m.rightsMode, title: m.title, description: m.description || '' })),
+    articleText,
+  });
+}
+
 /** Pure evaluation of every rule. Exported for tests and for a future "re-check" action. */
 export async function evaluateArticle(articleId: string, settings: AutomationSettingsDoc) {
   const article = await ArticleModel.findById(articleId).select('+contentText +en.contentText').lean();
@@ -116,6 +134,17 @@ export async function evaluateArticle(articleId: string, settings: AutomationSet
     ...detectSensitivity(`${hiText}\n${enText}`),
     ...detectSensitivity([category?.name, category?.englishName, parent?.name, parent?.englishName].filter(Boolean).join(' | ')),
   ]);
+  // A "politics" label that only the AI gave (the keyword screen found none) may be set aside for a routine
+  // public notice from an approved official source. Every other topic and the politics beat still count.
+  let exemptionNote = '';
+  if (sensitive.has('politics') && members.length) {
+    const categoryText = [category?.name, category?.englishName, parent?.name, parent?.englishName].filter(Boolean).join(' | ');
+    const exemption = await routineNoticeExemptionForCluster(members, `${hiText}\n${enText}\n${categoryText}`);
+    if (exemption.exempt) {
+      sensitive.delete('politics');
+      exemptionNote = ` AI-only "politics" label set aside: ${exemption.reason}`;
+    }
+  }
   const beats = [...new Set(members.flatMap((m) => (m.topics || []) as string[]))].filter((t) => SENSITIVE_BEATS.includes(t));
   checks.push(
     check(
@@ -123,9 +152,9 @@ export async function evaluateArticle(articleId: string, settings: AutomationSet
       'not_sensitive',
       'Not a sensitive topic',
       sensitive.size === 0 && beats.length === 0,
-      sensitive.size || beats.length
+      (sensitive.size || beats.length
         ? `Sensitive: ${[...sensitive, ...beats.map((b) => `${b} beat`)].join(', ')}. Sensitive news always needs an editor.`
-        : `No sensitive topic detected (${SENSITIVE_TOPICS.length} topics screened).`,
+        : `No sensitive topic detected (${SENSITIVE_TOPICS.length} topics screened).`) + exemptionNote,
     ),
   );
   const allegations = claims.filter((c) => /alleg/i.test(c.type || ''));

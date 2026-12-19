@@ -21,7 +21,7 @@ import { generateJson, resolveProviderModel } from './aiProviders';
 import { raiseAlert } from './alerts';
 import { featuredImageAfterDraft } from './images';
 import { nextFreeQuotaReset } from '../freeAi';
-import { autoPublishAfterDraft, type AutoPublishDecision } from './autoPublish';
+import { autoPublishAfterDraft, routineNoticeExemptionForCluster, type AutoPublishDecision } from './autoPublish';
 import { checkClaims, type MaterialSource } from './factCheck';
 import { suggestInternalLinks } from './internalLinks';
 import { activeCategories, regionalCategoryFixFromDb } from './topics';
@@ -361,6 +361,15 @@ async function generateClaimedItem(item: NewsItemDocument): Promise<GenerationOu
   // Fact check: claims against the cited source information (never marks anything "verified").
   const aiSensitivity = output.sensitivity.filter((s): s is (typeof SENSITIVE_TOPICS)[number] => (SENSITIVE_TOPICS as readonly string[]).includes(s));
   const sensitivity = [...new Set([...members.flatMap((m) => m.sensitivity || []), ...aiSensitivity])];
+  // The full list is stored (audit). For the fact-check status only, an AI-only "politics" label on a routine
+  // public notice from an approved official source is set aside (same rule as auto-publishing). Unsupported
+  // claims, missing information or any other sensitive topic still mean "needs review".
+  let reviewSensitivity = sensitivity;
+  if (sensitivity.includes('politics')) {
+    const draftText = [output.hi.headline, output.hi.subtitle, output.hi.summary, plainBlocksText(output.hi.body as SimpleBlock[]), output.en.headline, output.en.summary, plainBlocksText(output.en.body as SimpleBlock[])].join('\n');
+    const exemption = await routineNoticeExemptionForCluster(members, draftText);
+    if (exemption.exempt) reviewSensitivity = sensitivity.filter((s) => s !== 'politics');
+  }
   const materialSources: MaterialSource[] = numbered.map((m) => ({
     name: m.sourceName,
     usable: (GENERATION_RIGHTS as string[]).includes(m.rightsMode),
@@ -373,7 +382,7 @@ async function generateClaimedItem(item: NewsItemDocument): Promise<GenerationOu
     categories: await activeCategories(),
     sourcesConflict: precheck.status === 'conflicting',
     sufficientInformation: output.sufficientInformation,
-    sensitivity,
+    sensitivity: reviewSensitivity,
   });
   const claimNotes = factCheck.claims
     .filter((c) => c.check !== 'supported' || c.type === 'allegation')

@@ -152,6 +152,44 @@ async function main() {
   check('religion flagged as communal', detectSensitivity('गुरुद्वारा परिसर में विवाद').includes('communal'));
   check('neutral story not flagged', detectSensitivity('नई ट्रेन का समय बदला').length === 0);
 
+  // Routine public notices: an AI-only "politics" label may be set aside only when ALL conditions hold.
+  {
+    const { routinePublicNoticeExemption: ex, isRoutinePublicNoticeTitle, politicalMarkers } = await import('../src/services/newsAutomation/sensitivity');
+    const myGov = (title: string, description = '', catalogKey = 'mygov-en') => ({ catalogKey, rightsMode: 'official_public', title, description });
+    const neutralArticle = 'श्रमदान फोटो प्रतियोगिता 2026 में नागरिक अपनी तस्वीरें 31 दिसंबर तक MyGov पोर्टल पर भेज सकते हैं।';
+    // Positive cases (real MyGov headlines from production)
+    check('exempt: MyGov photo contest', ex({ sources: [myGov('Shramdan Photo Contest 2026', 'MyGov invites citizens to share photographs of voluntary community work.')], articleText: neutralArticle }).exempt);
+    check('exempt: MyGov Hindi poster contest', ex({ sources: [myGov('राष्ट्रीय विज्ञान दिवस 2027 के लिए पोस्टर प्रतियोगिता', 'विज्ञान और प्रौद्योगिकी विभाग पोस्टर आमंत्रित करता है।', 'mygov-hi')], articleText: 'विद्यार्थी पोस्टर भेज सकते हैं।' }).exempt);
+    check('exempt: MyGov quiz winner announcement', ex({ sources: [myGov('Winner Announcement for Online Quiz on Cyber Hygiene Practices')], articleText: 'साइबर स्वच्छता क्विज के विजेताओं की सूची जारी।' }).exempt);
+    check('exempt: MyGov call for suggestions', ex({ sources: [myGov('Inviting Suggestions on Care and Protection of Children of Incarcerated Parents')], articleText: 'आयोग ने मसौदे पर सुझाव आमंत्रित किए हैं।' }).exempt);
+    check('routine headline patterns recognised', ['Logo Design Contest 2026', 'Reel-Making Competition', 'Census Pulse – Reel Challenge', 'Inviting Ideas and Suggestions', 'लोक गीत प्रतियोगिता', 'विजेताओं की घोषणा'].every(isRoutinePublicNoticeTitle));
+    // Condition 1: approved official catalog source only
+    check('not exempt: source outside the approved catalog list', !ex({ sources: [myGov('Photo Contest 2026', '', 'pib-hindi')], articleText: neutralArticle }).exempt);
+    check('not exempt: manually added source without a catalog key', !ex({ sources: [{ catalogKey: undefined, rightsMode: 'official_public', title: 'Photo Contest 2026' }], articleText: neutralArticle }).exempt);
+    check('not exempt: MyGov key but not official_public rights', !ex({ sources: [{ ...myGov('Photo Contest 2026'), rightsMode: 'licensed' }], articleText: neutralArticle }).exempt);
+    check('not exempt: cluster mixes MyGov with a news outlet', !ex({ sources: [myGov('Photo Contest 2026'), { catalogKey: 'fpj-bhopal', rightsMode: 'metadata_only', title: 'Photo contest launched' }], articleText: neutralArticle }).exempt);
+    check('not exempt: no source story', !ex({ sources: [], articleText: neutralArticle }).exempt);
+    // Condition 2: clearly a routine notice
+    check('not exempt: MyGov item that is not a contest/quiz/suggestion call', !ex({ sources: [myGov('Indian Telecom Sector', 'Initiatives in the telecom sector.')], articleText: 'दूरसंचार क्षेत्र में नई पहल।' }).exempt);
+    check('ordinary headlines are not routine notices', !isRoutinePublicNoticeTitle('Indian Telecom Sector') && !isRoutinePublicNoticeTitle('Government launches new scheme'));
+    // Condition 3: deterministic keyword screen (negative political / election / communal / allegation tests)
+    check('not exempt: Mann Ki Baat by the Prime Minister (keyword)', !ex({ sources: [myGov('Inviting Ideas for Mann Ki Baat by Prime Minister Narendra Modi', '27 दिसंबर 2026 को प्रधानमंत्री नरेन्द्र मोदी के मन की बात कार्यक्रम के लिए सुझाव')], articleText: 'प्रधानमंत्री के कार्यक्रम के लिए सुझाव आमंत्रित।' }).exempt);
+    check('not exempt: party contest (BJP)', !ex({ sources: [myGov('BJP poster competition for party workers')], articleText: 'भाजपा की पोस्टर प्रतियोगिता।' }).exempt);
+    check('not exempt: election quiz (bypoll)', !ex({ sources: [myGov('Quiz on the bypoll process', 'Learn about polling and the EVM.')], articleText: 'उपचुनाव पर क्विज।' }).exempt);
+    check('not exempt: communal / religious content', !ex({ sources: [myGov('मंदिर दर्शन फोटो प्रतियोगिता', 'धार्मिक स्थलों की तस्वीरें', 'mygov-hi')], articleText: 'मंदिर की तस्वीरें भेजें।' }).exempt);
+    check('not exempt: caste content', !ex({ sources: [myGov('Essay competition on caste identity')], articleText: 'जाति पर निबंध प्रतियोगिता।' }).exempt);
+    check('not exempt: allegation in the text', !ex({ sources: [myGov('Quiz winners announced', 'Results delayed after alleged scam in scoring.')], articleText: 'कथित घोटाले के बाद परिणाम टले।' }).exempt);
+    check('not exempt: keyword only in the generated article', !ex({ sources: [myGov('Photo Contest 2026')], articleText: 'मुख्यमंत्री ने प्रतियोगिता की घोषणा की।' }).exempt);
+    // Condition 4: political statements / campaigns without a keyword hit
+    check('not exempt: "MKB" (Mann Ki Baat) abbreviation', !ex({ sources: [myGov('Suggest Ideas for MKB, Celebrate Republic Day 2027 with Us')], articleText: 'गणतंत्र दिवस के लिए सुझाव।' }).exempt);
+    check('not exempt: leader named in the article', !ex({ sources: [myGov('Reel-Making Competition')], articleText: 'मोदी ने नागरिकों से भाग लेने को कहा।' }).exempt);
+    check('not exempt: rally / campaign wording', !ex({ sources: [myGov('Rally poster competition')], articleText: 'रैली के पोस्टर।' }).exempt);
+    check('not exempt: voting appeal', !ex({ sources: [myGov('Slogan contest', 'Encourage every voter to vote.')], articleText: 'मतदाता जागरूकता नारा प्रतियोगिता।' }).exempt);
+    check('political markers detected', politicalMarkers('Mann Ki Baat episode').length > 0 && politicalMarkers('पार्टी नेता की रैली').length > 0 && politicalMarkers('Photo contest for students').length === 0);
+    // The exemption is about politics only: other sensitive topics are still detected as before
+    check('other topics unaffected: health still detected in a MyGov notice', detectSensitivity('Inviting Suggestions on drug use prevention in children; doctors and hospital staff').includes('health'));
+  }
+
   const { classifyStory, placesIn } = await import('../src/services/newsAutomation/topics');
   const cats = [
     { _id: 'c-bhopal', name: 'भोपाल', isDistrict: true },

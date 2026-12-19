@@ -215,6 +215,46 @@ async function main() {
   check('"Pause all automation" stops automatic publishing', regen.status < 300 && book2?.status === 'draft' && book2.ai.autoPublish.decision === 'off' && book2.ai.autoPublish.reasons.some((r) => /paused/i.test(r)), { regen: regen.status, ap: book2?.ai?.autoPublish });
   await admin.call('PUT', `${NA}/settings`, { body: { paused: false } });
 
+  /* ================= 7b. Routine public notices: AI-only "politics" label ================= */
+  console.log('\nRoutine public notices (approved official catalog source)');
+  // Manual approval ON here: an eligible notice becomes "ready" (never published by this test).
+  // National notices are filed under "भारत" by the geography rules: allow it for this section only.
+  const india = cats.find((c) => c.name === 'भारत');
+  await admin.call('PUT', `${NA}/settings`, { body: { autoPublishManualApproval: true, autoPublishCategories: [bhopal._id, ...(india ? [india._id] : [])] } });
+  const mkSource = async (name, path) => (await admin.call('POST', `${NA}/sources`, { body: { name: `${name} ${u}`, type: 'rss', feedUrl: `${STUB}${path}`, rightsMode: 'official_public', trustLevel: 'official', priority: 6, defaultCategory: bhopal?._id, enabled: false, attributionName: name } })).json?.data?._id;
+  const myGovId = await mkSource('MyGov (stub)', '/feeds/mygov-notices.xml');
+  const plainId = await mkSource('District notices (stub)', '/feeds/plain-notices.xml');
+  await db.collection('newssources').updateMany({ catalogKey: 'mygov-en' }, { $unset: { catalogKey: '' } });
+  await db.collection('newssources').updateOne({ _id: new ObjectId(myGovId) }, { $set: { catalogKey: 'mygov-en' } });
+  await admin.call('POST', `${NA}/sources/${myGovId}/fetch`);
+  await admin.call('POST', `${NA}/sources/${plainId}/fetch`);
+  const noticeItems = await db.collection('newsitems').find({ source: { $in: [new ObjectId(myGovId), new ObjectId(plainId)] } }).toArray();
+  check('notice feeds collected (3 MyGov + 1 other official source)', noticeItems.length === 4, noticeItems.length);
+  check('keyword screen does not flag the notices as politics at collection', noticeItems.every((i) => !(i.sensitivity || []).includes('politics')), noticeItems.map((i) => i.sensitivity));
+  const genNotice = async (key) => {
+    const item = noticeItems.find((i) => i.description.includes(key));
+    const r = await admin.call('POST', `${NA}/items/${item?._id}/generate`, { body: {} });
+    if (r.status >= 300) return { error: r.json };
+    const a = await waitFor(async () => {
+      const x = await db.collection('articles').findOne({ 'ai.newsItem': item._id });
+      return x?.ai?.autoPublish?.decision ? x : null;
+    }, 40_000);
+    return { item, art: a, sens: a?.ai?.autoPublish?.checks?.find((c) => c.key === 'not_sensitive') };
+  };
+  const poster = await genNotice('AUTOPUB_NOTICE_poster');
+  check('MyGov contest: AI-only "politics" label set aside, sensitivity check passes', poster.sens?.passed === true && /AI-only "politics" label set aside/.test(poster.sens.detail), poster.sens || poster.error);
+  check('MyGov contest still has to pass every evidence and quality rule (eligible → "ready", not published)', poster.art?.status === 'draft' && poster.art.ai.autoPublish.decision === 'ready' && failedChecks(poster.art).length === 0, { decision: poster.art?.ai?.autoPublish?.decision, failed: (poster.art?.ai?.autoPublish?.checks || []).filter((c) => !c.passed) });
+  check('the AI label itself is kept on the record (audit)', (poster.art?.ai?.sensitivity || []).includes('politics'), poster.art?.ai?.sensitivity);
+  const quiz = await genNotice('AUTOPUB_NOTICE_quiz');
+  check('MyGov quiz labelled politics + health: health still holds it for an editor', quiz.art?.ai?.autoPublish?.decision === 'held' && quiz.sens?.passed === false && /health/.test(quiz.sens.detail) && !/Sensitive: [^.]*politics/.test(quiz.sens.detail), quiz.sens);
+  check('fact check: exempt contest "partially_verified" (claims matched); quiz with health stays "needs_review"', poster.art?.ai?.verificationStatus === 'partially_verified' && quiz.art?.ai?.verificationStatus === 'needs_review', [poster.art?.ai?.verificationStatus, quiz.art?.ai?.verificationStatus]);
+  const mkb = await genNotice('AUTOPUB_NOTICE_mkb');
+  check('MyGov "MKB" (Mann Ki Baat) notice stays in review (political marker)', mkb.art?.ai?.autoPublish?.decision === 'held' && mkb.sens?.passed === false && /politics/.test(mkb.sens.detail), mkb.sens);
+  const essay = await genNotice('AUTOPUB_NOTICE_essay');
+  check('same kind of contest from a non-catalog official source stays in review', essay.art?.ai?.autoPublish?.decision === 'held' && essay.sens?.passed === false && /politics/.test(essay.sens.detail), essay.sens);
+  check('no routine notice was published by the automation', [poster, quiz, mkb, essay].every((n) => n.art?.status === 'draft'));
+  await admin.call('PUT', `${NA}/settings`, { body: { autoPublishManualApproval: false, autoPublishCategories: [bhopal._id] } });
+
   /* ================= 8. Logs, stats and audit ================= */
   console.log('\nLogs and audit');
   const t0 = new Date();

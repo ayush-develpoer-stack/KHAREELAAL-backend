@@ -86,6 +86,35 @@ const AUTOPUB_TOPICS = {
     en: 'Fortnight-long cleanliness drive across 85 Bhopal wards',
     slug: 'bhopal-ward-cleanliness-drive',
   },
+  /* Routine public notices (AI labels them "politics"; see the routine-notice exemption). */
+  poster: {
+    headline: 'विज्ञान दिवस पोस्टर प्रतियोगिता: प्रविष्टियाँ 31 जनवरी तक, 10 विजेताओं को प्रमाणपत्र',
+    paras: ['पोर्टल पर जारी सूचना बताती है कि विज्ञान दिवस पर आधारित पोस्टर 31 जनवरी तक जमा किए जा सकते हैं।', 'चुने गए 10 विजेताओं को प्रमाणपत्र दिए जाने की बात सूचना में कही गई है।'],
+    claims: [{ text: 'प्रविष्टियाँ 31 जनवरी तक', type: 'official_claim', sources: [1] }, { text: '10 विजेताओं को प्रमाणपत्र', type: 'official_claim', sources: [1] }],
+    en: 'Science Day poster contest open until January 31, ten winners to get certificates',
+    slug: 'science-day-poster-contest',
+  },
+  quiz: {
+    headline: 'साइबर सुरक्षा क्विज में 5000 प्रतिभागी, 25 विजेताओं की सूची जारी',
+    paras: ['पोर्टल की सूचना के मुताबिक इस ऑनलाइन क्विज में कुल 5000 लोगों ने भाग लिया।', 'आयोजकों ने 25 विजेताओं के नाम सार्वजनिक किए हैं।'],
+    claims: [{ text: '5000 प्रतिभागी शामिल', type: 'official_claim', sources: [1] }, { text: '25 विजेताओं की सूची', type: 'official_claim', sources: [1] }],
+    en: 'Cyber safety quiz draws 5,000 participants, 25 winners named',
+    slug: 'cyber-safety-quiz-winners',
+  },
+  mkb: {
+    headline: 'कार्यक्रम के लिए सुझाव 20 जनवरी तक, 3 चुने हुए सुझाव प्रसारित होंगे',
+    paras: ['पोर्टल की सूचना के अनुसार इस कार्यक्रम के लिए सुझाव 20 जनवरी तक भेजे जा सकते हैं।', 'कुल 3 चुने हुए सुझावों को प्रसारण में शामिल करने की बात कही गई है।'],
+    claims: [{ text: 'सुझाव 20 जनवरी तक', type: 'official_claim', sources: [1] }, { text: '3 चुने हुए सुझाव प्रसारित', type: 'official_claim', sources: [1] }],
+    en: 'Suggestions for the programme accepted until January 20',
+    slug: 'programme-suggestions-january',
+  },
+  essay: {
+    headline: 'जल संरक्षण पर निबंध प्रतियोगिता, 15 फरवरी तक भेजें 500 शब्दों का निबंध',
+    paras: ['जिला कार्यालय की सूचना बताती है कि निबंध 15 फरवरी तक जमा किए जा सकेंगे।', 'हर निबंध अधिकतम 500 शब्दों का होना चाहिए।'],
+    claims: [{ text: 'निबंध 15 फरवरी तक', type: 'official_claim', sources: [1] }, { text: '500 शब्दों के निबंध', type: 'official_claim', sources: [1] }],
+    en: 'Water conservation essay contest: 500-word entries until February 15',
+    slug: 'water-conservation-essay-contest',
+  },
   art: {
     headline: 'भोपाल में दस दिन चलेगी कला प्रदर्शनी',
     paras: ['संस्कृति विभाग की जानकारी के अनुसार कला प्रदर्शनी 10 दिन तक खुली रहेगी।', 'प्रदर्शनी में 200 कलाकारों की कृतियाँ प्रदर्शित होंगी।'],
@@ -120,7 +149,8 @@ function autoPubDraftReply(user, topicKey) {
     focusKeyword: t.headline.split(' ').slice(0, 3).join(' '),
     slug: t.slug,
     tags: ['भोपाल', 'शहर'],
-    sensitivity: topicKey === 'crime' ? ['crime'] : [],
+    // The routine notices get the AI's over-cautious "politics" label (quiz: also health).
+    sensitivity: topicKey === 'crime' ? ['crime'] : { poster: ['politics'], mkb: ['politics'], essay: ['politics'], quiz: ['politics', 'health'] }[topicKey] || [],
     sufficientInformation: true,
     claims: t.claims,
     missingInformation: [],
@@ -210,6 +240,18 @@ function feedRoute(req, res) {
         { t: 'सफाई पखवाड़े का कार्यक्रम जारी', l: `${base}/ap/clean`, d: 'AUTOPUB_COPY_clean नगर निगम ने बताया कि भोपाल के सभी 85 वार्डों में सफाई पखवाड़ा 14 दिन तक चलाया जाएगा।' },
         { t: 'कला प्रदर्शनी का आयोजन', l: `${base}/ap/art`, d: 'AUTOPUB_UNSUP_art संस्कृति विभाग के अनुसार भोपाल में कला प्रदर्शनी 10 दिन चलेगी।' },
         { t: 'डिजिटल पढ़ाई के लिए नई सुविधा', l: `${base}/ap/library-dup`, d: 'AUTOPUB_DUP_library नगर निगम ने कहा कि 300 सीटों की यह सुविधा 15 जनवरी से उपलब्ध होगी।' },
+      ])), true;
+    case '/feeds/mygov-notices.xml':
+      res.writeHead(200, { 'Content-Type': 'application/rss+xml' });
+      return res.end(rss([
+        { t: 'National Science Day 2027 Poster Making Competition', l: `${base}/mygov/poster`, d: 'AUTOPUB_NOTICE_poster MyGov के अनुसार विज्ञान दिवस पोस्टर प्रतियोगिता में 31 जनवरी तक प्रविष्टियाँ भेजी जा सकती हैं और 10 विजेताओं को प्रमाणपत्र मिलेगा।' },
+        { t: 'Winner Announcement for Online Quiz on Cyber Safety', l: `${base}/mygov/quiz`, d: 'AUTOPUB_NOTICE_quiz MyGov के अनुसार साइबर सुरक्षा क्विज में 5000 प्रतिभागी शामिल हुए और 25 विजेताओं की सूची जारी की गई।' },
+        { t: 'Suggest Ideas for MKB 2027', l: `${base}/mygov/mkb`, d: 'AUTOPUB_NOTICE_mkb MyGov के अनुसार MKB कार्यक्रम के लिए 20 जनवरी तक सुझाव भेजे जा सकते हैं और 3 चुने हुए सुझाव प्रसारित होंगे।' },
+      ])), true;
+    case '/feeds/plain-notices.xml':
+      res.writeHead(200, { 'Content-Type': 'application/rss+xml' });
+      return res.end(rss([
+        { t: 'जल संरक्षण निबंध प्रतियोगिता 2027', l: `${base}/plain/essay`, d: 'AUTOPUB_NOTICE_essay जिला कार्यालय के अनुसार जल संरक्षण निबंध प्रतियोगिता में 15 फरवरी तक 500 शब्दों के निबंध भेजे जा सकते हैं।' },
       ])), true;
     case '/feeds/images.xml':
       res.writeHead(200, { 'Content-Type': 'application/rss+xml' });
