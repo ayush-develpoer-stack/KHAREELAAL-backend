@@ -6,10 +6,11 @@ import { notifyPermission } from '../notification.service';
 import { recordHistory } from '../publish.service';
 import { revalidateArticle } from '../revalidate.service';
 import { onArticlePublished } from '../social/social.service';
-import { normalizeTitle, titleSimilarity } from './dedupe';
+import { extractNumbers, normalizeTitle, titleSimilarity } from './dedupe';
 import { checkClaims, type MaterialSource } from './factCheck';
-import { countMarkers, evaluateHardBlocks, markerCleanupPlan, MARKER, unmatchedNumbers } from './hardBlocks';
+import { countMarkers, evaluateHardBlocks, markerCleanupPlan, MARKER, RISK_LABEL, riskySentence, splitSentences, unmatchedNumbers } from './hardBlocks';
 import { activeCategories } from './topics';
+import { ensureImageForPublish } from './images';
 import { routinePublicNoticeExemption } from './sensitivity';
 import { getAutomationSettings, istDay, type AutomationSettingsDoc } from './settings';
 
@@ -167,117 +168,242 @@ async function recheckClaims(
   return result.claims;
 }
 
+/** Removes the sentences for which `drop` returns a reason (text nodes only). Empty paragraphs are dropped. */
+export function removeSentencesInDoc(doc: RichDoc | null | undefined, drop: (sentence: string) => string | null): { doc: RichDoc | null; removed: { text: string; reason: string }[] } {
+  if (!doc) return { doc: null, removed: [] };
+  const removed: { text: string; reason: string }[] = [];
+  const walk = (node: RichNode): RichNode | null => {
+    const next: RichNode = { ...node };
+    if (typeof node.text === 'string') {
+      const kept: string[] = [];
+      for (const sentence of splitSentences(node.text)) {
+        const reason = drop(sentence);
+        if (reason) removed.push({ text: sentence, reason });
+        else kept.push(sentence);
+      }
+      if (kept.length === splitSentences(node.text).length) return next;
+      next.text = kept.join(' ');
+      return next.text ? next : null;
+    }
+    if (node.content) {
+      next.content = node.content.map(walk).filter((c): c is RichNode => c !== null);
+      if (['paragraph', 'heading', 'listItem', 'blockquote'].includes(node.type) && node.content.length && !next.content.length) return null;
+    }
+    return next;
+  };
+  return { doc: (walk(doc as unknown as RichNode) as unknown as RichDoc) || ({ type: 'doc', content: [] } as RichDoc), removed };
+}
+
+/** Appends one plain paragraph to a document. */
+export function appendParagraph(doc: RichDoc | null, text: string): RichDoc {
+  const base = doc || ({ type: 'doc', content: [] } as RichDoc);
+  return { ...base, content: [...(base.content || []), { type: 'paragraph', content: [{ type: 'text', text }] }] };
+}
+
+const normWords = (t: string) => words(t).join(' ');
+const MAX_FIX_ROUNDS = 3;
+
+export interface Rewrite {
+  content: RichDoc | null;
+  enContent: RichDoc | null;
+  /** Lone [VERIFY] placeholders removed. */
+  removedMarkers: number;
+  /** Every local change, for the history and the admin. */
+  changes: { kind: 'risky_c' | 'risky_e' | 'risky_g' | 'unsupported_claim' | 'copied' | 'source_note'; text: string; reason: string }[];
+}
+
 /** Evaluation of every rule (no side effects). Exported for tests and for the re-check action. */
-export async function evaluateArticle(articleId: string, settings: AutomationSettingsDoc) {
+export async function evaluateArticle(articleId: string, settings: AutomationSettingsDoc, opts: { imageWillBeAdded?: boolean } = {}) {
   const article = await ArticleModel.findById(articleId).select('+contentText +en.contentText').lean();
   if (!article || !article.ai?.newsItem) return null;
   const item = await NewsItemModel.findById(article.ai.newsItem).lean();
   const members = item ? await NewsItemModel.find({ cluster: item.cluster || item._id }).lean() : [];
-
-  // Lone [VERIFY] placeholders for a missing side detail are removed instead of holding the draft (see
-  // markerCleanupPlan); the cleaned text is what is checked and, if everything passes, what is published.
+  const usable = members.filter((m) => (GENERATION_RIGHTS as string[]).includes(m.rightsMode));
+  const sources = usable.map((m) => ({ trustLevel: m.trustLevel, rightsMode: m.rightsMode, title: m.title, description: m.description || '' }));
+  const aiSensitivity = (article.ai.sensitivity || []) as string[];
   const en = (article.en || {}) as { title?: string; subtitle?: string; excerpt?: string; content?: unknown };
-  const rawHiBody = docToPlainText(article.content as RichDoc);
-  const rawEnBody = en.content ? docToPlainText(en.content as RichDoc) : '';
   const sufficientInformation = item?.status !== 'needs_research';
-  const cleanup = markerCleanupPlan({
-    hiHead: [article.title, article.subtitle, article.excerpt].join('\n'),
-    hiBody: rawHiBody,
-    enHead: [en.title, en.subtitle, en.excerpt].join('\n'),
-    enBody: rawEnBody,
-    sufficientInformation,
-  });
-  let cleaned: { content: RichDoc | null; enContent: RichDoc | null; removed: number } | null = null;
+  const hiHead = [article.title, article.subtitle, article.excerpt].join('\n');
+  const enHead = [en.title, en.subtitle, en.excerpt].join('\n');
+  const changes: Rewrite['changes'] = [];
+  let hiDoc: RichDoc | null = (article.content as RichDoc) || null;
+  let enDoc: RichDoc | null = (en.content as RichDoc) || null;
+
+  // 1. Lone [VERIFY] placeholders for a missing side detail are removed (see markerCleanupPlan).
+  let removedMarkers = 0;
+  const cleanup = markerCleanupPlan({ hiHead, hiBody: docToPlainText(hiDoc), enHead, enBody: enDoc ? docToPlainText(enDoc) : '', sufficientInformation });
   if (cleanup.allowed) {
-    const hi = stripMarkersInDoc(article.content as RichDoc);
-    const enDoc = stripMarkersInDoc(en.content as RichDoc);
-    // Every placeholder must have been inside one text node, else the draft keeps it (and is held).
-    if (hi.removed + enDoc.removed === cleanup.removed && !countMarkers(docToPlainText(hi.doc)) && !countMarkers(docToPlainText(enDoc.doc))) {
-      cleaned = { content: hi.doc, enContent: en.content ? enDoc.doc : null, removed: cleanup.removed };
+    const hi = stripMarkersInDoc(hiDoc);
+    const enS = stripMarkersInDoc(enDoc);
+    if (hi.removed + enS.removed === cleanup.removed && !countMarkers(docToPlainText(hi.doc)) && !countMarkers(docToPlainText(enS.doc))) {
+      hiDoc = hi.doc;
+      if (enDoc) enDoc = enS.doc;
+      removedMarkers = cleanup.removed;
     }
   }
-  const hiBody = cleaned ? docToPlainText(cleaned.content) : rawHiBody;
-  const hiText = [article.title, article.subtitle, article.excerpt, hiBody].join('\n');
-  const enBody = cleaned && cleaned.enContent ? docToPlainText(cleaned.enContent) : rawEnBody;
-  const enText = [en.title, en.excerpt, enBody].join('\n');
-  const usable = members.filter((m) => (GENERATION_RIGHTS as string[]).includes(m.rightsMode));
+
+  // 2. (c) viral claims, (e) election speculation, (g) health advice: the sentences are removed, not the article.
+  const riskCtx = { sources, aiSensitivity, fullText: `${hiHead}\n${docToPlainText(hiDoc)}\n${enHead}\n${enDoc ? docToPlainText(enDoc) : ''}` };
+  const riskReason = (sentence: string) => {
+    const hits = riskySentence(sentence, riskCtx);
+    return hits.length ? hits.map((h) => `(${h.rule}) ${RISK_LABEL[h.rule]}: ${[...new Set(h.terms)].slice(0, 3).join(', ')}`).join('; ') : null;
+  };
+  const headRisks = splitSentences(settings.autoPublishEnglish ? `${hiHead}\n${enHead}` : hiHead).map(riskReason).filter((r): r is string => Boolean(r));
+  for (const which of ['hi', 'en'] as const) {
+    const r = removeSentencesInDoc(which === 'hi' ? hiDoc : enDoc, riskReason);
+    if (which === 'hi') hiDoc = r.doc;
+    else if (enDoc) enDoc = r.doc;
+    for (const x of r.removed) changes.push({ kind: x.reason.startsWith('(c)') ? 'risky_c' : x.reason.startsWith('(e)') ? 'risky_e' : 'risky_g', text: x.text, reason: x.reason });
+  }
+
   const storedClaims = (article.ai.claims || []) as { text?: string; type?: string; sources?: string[]; check?: string }[];
-  const claims = await recheckClaims(storedClaims, members, (item?.editorNotes || '').trim(), item?.verification?.status === 'conflicting');
-  const checks: AutoPublishCheck[] = [];
-
-  /* ---- hard-blocks a–e, g ---- */
-  const policy = evaluateHardBlocks({
-    hiText,
-    enText,
-    claims,
-    aiSensitivity: (article.ai.sensitivity || []) as string[],
-    sources: usable.map((m) => ({ trustLevel: m.trustLevel, rightsMode: m.rightsMode, title: m.title, description: m.description || '' })),
-    verificationStatus: article.ai.verificationStatus || undefined,
-    conflicts: ((item?.verification?.conflicts || []) as string[]).length + (article.ai.sourceCoverage === 'conflicting' ? 1 : 0),
-    sufficientInformation,
-    removedMarkers: cleaned?.removed || 0,
-  });
-  for (const p of policy) checks.push(check('policy', p.key, p.label, p.passed, p.detail));
-
-  /* ---- hard-block f: originality (copied wording or headline) ---- */
+  let claims = (await recheckClaims(storedClaims, members, (item?.editorNotes || '').trim(), item?.verification?.status === 'conflicting')) as { text?: string; type?: string; sources?: string[]; check?: string; detail?: string }[];
   const sourceTexts = members.map((m) => `${m.title}\n${m.description || ''}`);
-  const publicTexts = publicTextsForOriginality({ title: article.title, body: hiBody }, { title: en.title || '', body: enBody }, Boolean(settings.autoPublishEnglish));
-  const copied = sharedRun(publicTexts.body, sourceTexts);
-  const ownTitles = publicTexts.titles.map((t) => normalizeTitle(t)).filter(Boolean);
-  const closest = Math.max(0, ...members.flatMap((m) => ownTitles.map((t) => titleSimilarity(t, normalizeTitle(m.title)))));
-  const original = !copied && closest < HEADLINE_COPY_SIMILARITY;
-  checks.push(
-    check(
-      'policy',
-      'hb_originality',
-      'Hard-block (f): originality',
-      original,
-      copied
-        ? `${COPY_NGRAM}+ consecutive words match a source: "${copied.slice(0, 120)}…"`
-        : closest >= HEADLINE_COPY_SIMILARITY
-          ? `The headline is too close to a source headline (similarity ${closest.toFixed(2)}, limit ${HEADLINE_COPY_SIMILARITY}).`
-          : `Own wording (no run of ${COPY_NGRAM} words shared with a source; headline similarity ${closest.toFixed(2)}).`,
-    ),
-  );
-  checks.push(check('policy', 'not_test_data', 'Not test data', (article as { isTestData?: boolean }).isTestData !== true, 'Development test data is never published.'));
+  const sourceNote = (() => {
+    const lead = usable[0];
+    if (!lead) return '';
+    const when = lead.sourcePublishedAt ? new Date(new Date(lead.sourcePublishedAt).getTime() + 5.5 * 3600_000) : null;
+    const date = when ? `${when.getUTCDate()} ${['जनवरी', 'फरवरी', 'मार्च', 'अप्रैल', 'मई', 'जून', 'जुलाई', 'अगस्त', 'सितंबर', 'अक्टूबर', 'नवंबर', 'दिसंबर'][when.getUTCMonth()]} ${when.getUTCFullYear()}` : '';
+    return `यह खबर ${lead.sourceName} की ओर से ${date ? `${date} को ` : ''}जारी जानकारी पर आधारित है। पूरी जानकारी के लिए नीचे दिए गए मूल स्रोत को देखें।`;
+  })();
 
-  /* ---- quality gates ---- */
-  const usableUrls = new Set(usable.map((m) => m.url));
-  const refs = ((article.sourceReferences || []) as { title?: string; url?: string }[]).filter((r) => r.url && usableUrls.has(r.url));
-  checks.push(check('quality', 'source_link', 'Rights-cleared source link', refs.length >= 1, refs.length ? `${refs.length} rights-cleared source link(s) in the article.` : 'The article links no rights-cleared (official or licensed) source.'));
+  const evaluateNow = async () => {
+    const hiBody = docToPlainText(hiDoc);
+    const enBody = enDoc ? docToPlainText(enDoc) : '';
+    const hiText = [article.title, article.subtitle, article.excerpt, hiBody].join('\n');
+    const enText = [en.title, en.excerpt, enBody].join('\n');
+    const checks: AutoPublishCheck[] = [];
+    /* ---- hard-blocks a, b, d ---- */
+    const policy = evaluateHardBlocks({
+      hiText,
+      enText,
+      claims,
+      aiSensitivity,
+      sources,
+      verificationStatus: article.ai!.verificationStatus || undefined,
+      conflicts: ((item?.verification?.conflicts || []) as string[]).length + (article.ai!.sourceCoverage === 'conflicting' ? 1 : 0),
+      sufficientInformation,
+      removedMarkers,
+    });
+    for (const p of policy) checks.push(check('policy', p.key, p.label, p.passed, p.detail));
+    /* ---- (c), (e), (g): rewritten; only risky wording in the headline/summary holds the draft ---- */
+    const rewritten = changes.filter((c) => c.kind.startsWith('risky_'));
+    checks.push(
+      check(
+        'policy',
+        'rw_risky',
+        'Viral claim / election speculation / health advice (rewritten)',
+        headRisks.length === 0,
+        headRisks.length
+          ? `The headline or summary has ${headRisks.join('; ')}: it cannot be rewritten automatically.`
+          : rewritten.length
+            ? `${rewritten.length} sentence(s) removed: ${[...new Set(rewritten.map((c) => c.reason.split(':')[0]))].join(', ')}.`
+            : 'No viral claim, election speculation or health advice.',
+      ),
+    );
+    /* ---- hard-block f: originality (copied wording or headline) ---- */
+    const publicTexts = publicTextsForOriginality({ title: article.title, body: hiBody }, { title: en.title || '', body: enBody }, Boolean(settings.autoPublishEnglish));
+    const copied = sharedRun(publicTexts.body, sourceTexts);
+    const ownTitles = publicTexts.titles.map((t) => normalizeTitle(t)).filter(Boolean);
+    const closest = Math.max(0, ...members.flatMap((m) => ownTitles.map((t) => titleSimilarity(t, normalizeTitle(m.title)))));
+    checks.push(
+      check(
+        'policy',
+        'hb_originality',
+        'Hard-block (f): originality',
+        !copied && closest < HEADLINE_COPY_SIMILARITY,
+        copied
+          ? `${COPY_NGRAM}+ consecutive words match a source: "${copied.slice(0, 120)}…"`
+          : closest >= HEADLINE_COPY_SIMILARITY
+            ? `The headline is too close to a source headline (similarity ${closest.toFixed(2)}, limit ${HEADLINE_COPY_SIMILARITY}).`
+            : `Own wording (no run of ${COPY_NGRAM} words shared with a source; headline similarity ${closest.toFixed(2)}).`,
+      ),
+    );
+    checks.push(check('policy', 'not_test_data', 'Not test data', (article as { isTestData?: boolean }).isTestData !== true, 'Development test data is never published.'));
+    /* ---- quality gates ---- */
+    const usableUrls = new Set(usable.map((m) => m.url));
+    const refs = ((article.sourceReferences || []) as { title?: string; url?: string }[]).filter((r) => r.url && usableUrls.has(r.url));
+    checks.push(check('quality', 'source_link', 'Rights-cleared source link', refs.length >= 1, refs.length ? `${refs.length} rights-cleared source link(s) in the article.` : 'The article links no rights-cleared (official or licensed) source.'));
+    const missingNumbers = unmatchedNumbers(`${article.title}\n${article.excerpt || ''}`, usable.map((m) => `${m.title}\n${m.description || ''}`), usable.map((m) => m.sourcePublishedAt));
+    checks.push(check('quality', 'numbers_match', 'Headline and summary match the source', missingNumbers.length === 0, missingNumbers.length ? `Number(s) not in the source text: ${missingNumbers.slice(0, 5).join(', ')}.` : 'Every number in the headline and summary appears in the source text.'));
+    const hiWords = words(hiBody).length;
+    const enWords = enBody ? words(enBody).length : 0;
+    const lengthOk = hiWords >= MIN_HI_WORDS && (!settings.autoPublishEnglish || enWords >= MIN_EN_WORDS);
+    checks.push(check('quality', 'length', 'Article length', lengthOk, `Hindi ${hiWords} words (min ${MIN_HI_WORDS})${settings.autoPublishEnglish ? `, English ${enWords} words (min ${MIN_EN_WORDS})` : ''}.`));
+    const img = article.featuredImage as { url?: string; alt?: string; credit?: string; license?: string } | undefined;
+    const imageOk = !img?.url || Boolean(img.alt && img.credit && img.license);
+    checks.push(check('quality', 'image_rights', 'Image licensed and credited', imageOk, img?.url ? (imageOk ? 'Alt text, credit and licence recorded.' : 'The featured image needs alt text, a credit and a licence.') : 'No featured image yet.'));
+    // No article is published without an image (the news card makes sure one exists).
+    checks.push(
+      check(
+        'quality',
+        'has_image',
+        'Featured image',
+        Boolean(img?.url) || Boolean(opts.imageWillBeAdded),
+        img?.url ? 'The article has a featured image.' : opts.imageWillBeAdded ? 'No image yet: one is added (photo or news card) right before publishing.' : 'No featured image: publishing is blocked until one exists.',
+      ),
+    );
+    const otherDraft = members.find((m) => m.article && String(m.article) !== String(article._id));
+    const since = new Date(Date.now() - settings.duplicateWindowHours * 3600_000);
+    const recent = await ArticleModel.find({ _id: { $ne: article._id }, status: { $nin: ['rejected', 'archived'] }, createdAt: { $gte: since } }).select('title').sort({ createdAt: -1 }).limit(500).lean();
+    const own = normalizeTitle(article.title);
+    const dup = recent.find((r) => titleSimilarity(own, normalizeTitle(r.title)) >= settings.relatedThreshold);
+    checks.push(check('quality', 'no_duplicate', 'Not a duplicate', !otherDraft && !dup, otherDraft ? 'Another story in this cluster already has an article.' : dup ? `Similar to an existing article: "${dup.title.slice(0, 100)}".` : `No similar article in the last ${settings.duplicateWindowHours} hours.`));
+    return { checks, copied, hiWords };
+  };
 
-  const missingNumbers = unmatchedNumbers(`${article.title}\n${article.excerpt || ''}`, usable.map((m) => `${m.title}\n${m.description || ''}`), usable.map((m) => m.sourcePublishedAt));
-  checks.push(check('quality', 'numbers_match', 'Headline and summary match the source', missingNumbers.length === 0, missingNumbers.length ? `Number(s) not in the source text: ${missingNumbers.slice(0, 5).join(', ')}.` : 'Every number in the headline and summary appears in the source text.'));
+  // 3. Local auto-fixes (no AI call): a single unsupported sentence, a copied sentence, a slightly short article.
+  let state = await evaluateNow();
+  for (let round = 0; round < MAX_FIX_ROUNDS; round += 1) {
+    const failing = state.checks.filter((c) => !c.passed).map((c) => c.key);
+    const fixable = new Set(['hb_fact_check', 'hb_originality', 'length']);
+    if (!failing.length || failing.some((k) => !fixable.has(k))) break;
+    let fixed = false;
+    if (failing.includes('hb_fact_check')) {
+      const bad = claims.filter((c) => c.check !== 'supported');
+      const otherProblems = !sufficientInformation || countMarkers(docToPlainText(hiDoc)) || countMarkers(enDoc ? docToPlainText(enDoc) : '') || ((item?.verification?.conflicts || []) as string[]).length || item?.verification?.status === 'conflicting';
+      if (bad.length === 1 && claims.length >= 2 && !otherProblems) {
+        const claim = bad[0];
+        const nums = extractNumbers(claim.text || '').filter((n) => (claim.detail || '').includes(n));
+        const claimWords = new Set(words(claim.text || ''));
+        const matchesClaim = (sentence: string) => {
+          if (nums.length && extractNumbers(sentence).some((n) => nums.includes(n))) return true;
+          const w = words(sentence);
+          if (!w.length || claimWords.size < 4) return false;
+          return w.filter((x) => claimWords.has(x)).length / claimWords.size >= 0.6;
+        };
+        const inHead = splitSentences(hiHead).some(matchesClaim);
+        const hi = removeSentencesInDoc(hiDoc, (s) => (matchesClaim(s) ? 'unsupported claim' : null));
+        if (!inHead && hi.removed.length && hi.removed.length <= 2) {
+          hiDoc = hi.doc;
+          const enR = removeSentencesInDoc(enDoc, (s) => (matchesClaim(s) ? 'unsupported claim' : null));
+          if (enDoc) enDoc = enR.doc;
+          for (const x of hi.removed) changes.push({ kind: 'unsupported_claim', text: x.text, reason: `Not in the source text: "${(claim.text || '').slice(0, 120)}"` });
+          claims = claims.filter((c) => c !== claim);
+          fixed = true;
+        }
+      }
+    }
+    if (!fixed && failing.includes('hb_originality') && state.copied) {
+      const run = state.copied;
+      const hi = removeSentencesInDoc(hiDoc, (s) => (normWords(s).includes(run) ? 'copied wording' : null));
+      if (hi.removed.length === 1 && !normWords(hiHead).includes(run)) {
+        hiDoc = hi.doc;
+        changes.push({ kind: 'copied', text: hi.removed[0].text, reason: `8+ words copied from a source: "${run.slice(0, 80)}…"` });
+        fixed = true;
+      }
+    }
+    if (!fixed && failing.includes('length') && sourceNote && !changes.some((c) => c.kind === 'source_note') && state.hiWords >= MIN_HI_WORDS - 25) {
+      hiDoc = appendParagraph(hiDoc, sourceNote);
+      changes.push({ kind: 'source_note', text: sourceNote, reason: `Short article (${state.hiWords} words): source attribution paragraph added.` });
+      fixed = true;
+    }
+    if (!fixed) break;
+    state = await evaluateNow();
+  }
 
-  const hiWords = words(hiBody).length;
-  const enWords = enBody ? words(enBody).length : 0;
-  const lengthOk = hiWords >= MIN_HI_WORDS && (!settings.autoPublishEnglish || enWords >= MIN_EN_WORDS);
-  checks.push(check('quality', 'length', 'Article length', lengthOk, `Hindi ${hiWords} words (min ${MIN_HI_WORDS})${settings.autoPublishEnglish ? `, English ${enWords} words (min ${MIN_EN_WORDS})` : ''}.`));
-
-  const img = article.featuredImage as { url?: string; alt?: string; credit?: string; license?: string } | undefined;
-  const imageOk = !img?.url || Boolean(img.alt && img.credit && img.license);
-  checks.push(check('quality', 'image_rights', 'Image licensed and credited', imageOk, img?.url ? (imageOk ? 'Alt text, credit and licence recorded.' : 'The featured image needs alt text, a credit and a licence.') : 'No featured image.'));
-
-  const otherDraft = members.find((m) => m.article && String(m.article) !== String(article._id));
-  const since = new Date(Date.now() - settings.duplicateWindowHours * 3600_000);
-  const recent = await ArticleModel.find({ _id: { $ne: article._id }, status: { $nin: ['rejected', 'archived'] }, createdAt: { $gte: since } })
-    .select('title')
-    .sort({ createdAt: -1 })
-    .limit(500)
-    .lean();
-  const own = normalizeTitle(article.title);
-  const dup = recent.find((r) => titleSimilarity(own, normalizeTitle(r.title)) >= settings.relatedThreshold);
-  checks.push(
-    check(
-      'quality',
-      'no_duplicate',
-      'Not a duplicate',
-      !otherDraft && !dup,
-      otherDraft ? 'Another story in this cluster already has an article.' : dup ? `Similar to an existing article: "${dup.title.slice(0, 100)}".` : `No similar article in the last ${settings.duplicateWindowHours} hours.`,
-    ),
-  );
-
-  return { article, checks, claims, cleaned };
+  const rewrite: Rewrite | null = removedMarkers || changes.length ? { content: hiDoc, enContent: en.content ? enDoc : null, removedMarkers, changes } : null;
+  return { article, checks: state.checks, claims, rewrite };
 }
 
 export function verdictOf(checks: AutoPublishCheck[]): 'eligible' | 'held' | 'quality_rejected' {
@@ -339,10 +465,28 @@ export async function runAutoPublish(articleId: string, opts: RunOptions = {}): 
   const mode = opts.mode || 'draft';
   try {
     const settings = await getAutomationSettings();
-    const evaluated = await evaluateArticle(articleId, settings);
-    if (!evaluated) return null;
-    const { article, checks, claims, cleaned } = evaluated;
-    if (article.status !== 'draft') return null;
+    // First pass: a missing image does not hold the draft, because one is added right before publishing.
+    let evaluated = await evaluateArticle(articleId, settings, { imageWillBeAdded: true });
+    if (!evaluated || evaluated.article.status !== 'draft') return null;
+    if (!opts.dryRun && decisionFor(evaluated.checks, settings).decision === 'published' && !(evaluated.article.featuredImage as { url?: string } | undefined)?.url) {
+      // No article goes live without an image: photo / source image / news card, then the strict re-evaluation.
+      await ensureImageForPublish(articleId);
+      evaluated = await evaluateArticle(articleId, settings);
+      if (!evaluated || evaluated.article.status !== 'draft') return null;
+    }
+    const { article, checks, claims, rewrite } = evaluated;
+    const rewriteNote = rewrite
+      ? [
+          rewrite.removedMarkers ? `${rewrite.removedMarkers} lone [VERIFY] placeholder(s) removed` : '',
+          ...(['risky_c', 'risky_e', 'risky_g', 'unsupported_claim', 'copied', 'source_note'] as const).map((k) => {
+            const n = rewrite.changes.filter((c) => c.kind === k).length;
+            const label = { risky_c: 'viral-claim', risky_e: 'election-speculation', risky_g: 'health-advice', unsupported_claim: 'unsupported', copied: 'copied', source_note: '' }[k];
+            return !n ? '' : k === 'source_note' ? 'source attribution paragraph added' : `${n} ${label} sentence(s) removed`;
+          }),
+        ]
+          .filter(Boolean)
+          .join(', ')
+      : '';
 
     let { decision, reasons } = decisionFor(checks, settings);
     const plainChecks = checks.map(({ key, label, passed, detail }) => ({ key, label, passed, detail }));
@@ -358,17 +502,24 @@ export async function runAutoPublish(articleId: string, opts: RunOptions = {}): 
     }
 
     const now = new Date();
-    const record = { decision, checkedAt: now, checks: plainChecks, reasons: reasons.slice(0, 20), ...(mode === 'recheck' ? { mode } : {}) };
+    const record = {
+      decision,
+      checkedAt: now,
+      checks: plainChecks,
+      reasons: reasons.slice(0, 20),
+      ...(mode === 'recheck' ? { mode } : {}),
+      ...(rewrite ? { rewrites: rewrite.changes.map((c) => ({ kind: c.kind, reason: c.reason.slice(0, 300), text: c.text.slice(0, 400) })), removedPlaceholders: rewrite.removedMarkers } : {}),
+    };
     const summary = { decision, mode, failed: checks.filter((c) => !c.passed).map((c) => c.key) };
     const result: AutoPublishResult = { articleId: String(article._id), title: article.title, decision, reasons: record.reasons, checks: plainChecks };
 
     if (decision === 'published') {
       const set: Record<string, unknown> = { status: 'published', publishedAt: now, 'ai.autoPublish': { ...record, publishedAt: now }, 'ai.claims': claims };
-      if (cleaned) {
-        // The published text is the checked text: lone [VERIFY] placeholders removed.
-        const text = docToPlainText(cleaned.content);
-        Object.assign(set, { content: cleaned.content, contentText: text, readingTime: readingTimeMinutes(text) });
-        if (cleaned.enContent) Object.assign(set, { 'en.content': cleaned.enContent, 'en.contentText': docToPlainText(cleaned.enContent) });
+      if (rewrite) {
+        // The published text is the checked text (placeholders / risky or unsupported sentences removed).
+        const text = docToPlainText(rewrite.content);
+        Object.assign(set, { content: rewrite.content, contentText: text, readingTime: readingTimeMinutes(text) });
+        if (rewrite.enContent) Object.assign(set, { 'en.content': rewrite.enContent, 'en.contentText': docToPlainText(rewrite.enContent) });
       }
       if (settings.autoPublishEnglish && (article.en as { title?: string })?.title) set['en.status'] = 'reviewed';
       // Conditional: only a draft that nobody has touched meanwhile is published, exactly once.
@@ -385,8 +536,8 @@ export async function runAutoPublish(articleId: string, opts: RunOptions = {}): 
       }
       const note = mode === 'recheck' ? 'Published after re-check under new rules (no human review)' : 'Published automatically (no human review)';
       await recordHistory(article._id, 'auto_publish_checked', AUTOMATION_ACTOR, {
-        note: `${mode === 'recheck' ? 'Re-checked under the new rules: all checks passed' : 'All automatic publishing checks passed'}${cleaned ? `; ${cleaned.removed} lone [VERIFY] placeholder(s) for a missing side detail removed from the text` : ''}`,
-        meta: { ...summary, checks: record.checks, ...(cleaned ? { removedPlaceholders: cleaned.removed } : {}) },
+        note: `${mode === 'recheck' ? 'Re-checked under the new rules: all checks passed' : 'All automatic publishing checks passed'}${rewriteNote ? `; text rewritten automatically (no AI): ${rewriteNote}` : ''}`,
+        meta: { ...summary, checks: record.checks, ...(rewrite ? { rewrites: record.rewrites, removedPlaceholders: rewrite.removedMarkers } : {}) },
       });
       await recordHistory(article._id, 'auto_published', AUTOMATION_ACTOR, { from: 'draft', to: 'published', note: `${note}${set['en.status'] ? '; English version shown without human review' : ''}`, meta: summary });
       onArticlePublished(article._id);

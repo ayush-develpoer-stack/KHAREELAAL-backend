@@ -180,6 +180,7 @@ async function main() {
   const lib = await generate('AUTOPUB_OK_library');
   const libArt = lib.art;
   check('eligible ordinary story published automatically', libArt?.status === 'published' && libArt.publishedAt && libArt.ai.autoPublish.decision === 'published' && libArt.ai.autoPublish.checks.every((c) => c.passed), libArt?.ai?.autoPublish);
+  check('the auto-published article has an image with credit and licence', libArt?.featuredImage?.url && libArt.featuredImage.credit && libArt.featuredImage.license, libArt?.featuredImage);
   check('English version stays hidden (unreviewed) unless enabled', libArt?.en?.status === 'ai_draft', libArt?.en?.status);
   const hist = await db.collection('articlehistories').find({ article: libArt?._id }).toArray();
   check('audit trail: AI generation, checks and publication recorded', ['ai_generated', 'auto_publish_checked', 'auto_published'].every((a) => hist.some((h) => h.action === a)) && hist.find((h) => h.action === 'auto_published')?.actorName === 'AI News Automation', hist.map((h) => h.action));
@@ -256,6 +257,20 @@ async function main() {
   check('two placeholders → still held (hard-block d), text unchanged', sportsAfter.status === 'draft' && sportsAfter.ai.autoPublish.decision === 'held' && failedChecks(sportsAfter).includes('hb_fact_check') && /पुष्टि करें/.test(JSON.stringify(sportsAfter.content)), sportsAfter.ai?.autoPublish);
   await admin.call('POST', `/api/articles/${tree.art._id}/unpublish`);
 
+  /* ================= 7a-3. (g) health advice is rewritten, not held ================= */
+  console.log('\nRewrite instead of hold: (g) health advice sentence');
+  const sportsClean = JSON.parse(JSON.stringify(sportsNow.content));
+  const p0 = sportsClean.content.find((n) => n.type === 'paragraph' && n.content?.[0]?.text);
+  p0.content[0].text = `${p0.content[0].text} खिलाड़ियों को रोज़ 500 मिलीग्राम पैरासिटामोल लेने की सलाह दी गई।`;
+  await db.collection('articles').updateOne({ _id: sports.art._id }, { $set: { content: sportsClean, updatedAt: new Date() } });
+  await admin.call('POST', RC, { body: { apply: true, articleIds: [String(sports.art._id)] } });
+  const sportsPub = await db.collection('articles').findOne({ _id: sports.art._id }, { projection: { status: 1, content: 1, contentText: 1, ai: 1, featuredImage: 1 } });
+  const sportsHist = await db.collection('articlehistories').find({ article: sports.art._id, action: 'auto_publish_checked' }).toArray();
+  check('(g) dosage sentence removed, rest published', sportsPub.status === 'published' && !/पैरासिटामोल/.test(JSON.stringify(sportsPub.content)) && !/पैरासिटामोल/.test(sportsPub.contentText || ''), { status: sportsPub.status, reasons: sportsPub.ai?.autoPublish?.reasons });
+  check('rewrite recorded (decision record + history)', (sportsPub.ai?.autoPublish?.rewrites || []).some((r) => r.kind === 'risky_g' && /पैरासिटामोल/.test(r.text)) && sportsHist.some((h) => /health-advice sentence/i.test(h.note || '')), { rw: sportsPub.ai?.autoPublish?.rewrites, notes: sportsHist.map((h) => h.note) });
+  check('published with an image', Boolean(sportsPub.featuredImage?.url), sportsPub.featuredImage);
+  await admin.call('POST', `/api/articles/${sports.art._id}/unpublish`);
+
   /* ================= 7b. Routine public notices: AI-only "politics" label ================= */
   console.log('\nRoutine public notices (approved official catalog source)');
   // Manual approval ON here: an eligible notice becomes "ready" (never published by this test).
@@ -311,7 +326,7 @@ async function main() {
   /* ================= 9. Social compatibility ================= */
   console.log('\nSocial media compatibility');
   // (tree was published in 7a-2 and unpublished again, like museum.)
-  const draftIds = [book, sports, art, clean, dupLib].map((x) => x.art?._id).filter(Boolean);
+  const draftIds = [book, art, clean, dupLib].map((x) => x.art?._id).filter(Boolean);
   check('no social post for any article that is not published', (await db.collection('socialposts').countDocuments({ article: { $in: draftIds } })) === 0);
   if (socialActive) {
     const libPosts = await waitFor(async () => {
@@ -357,6 +372,8 @@ async function main() {
   check('admin can edit the submission', adminEdit.status === 200, adminEdit.json);
   const pubA1 = await admin.call('POST', `/api/articles/${a1._id}/publish`, { body: {} });
   check('admin approves and publishes', pubA1.json?.data?.status === 'published', pubA1.json);
+  const a1pub = await db.collection('articles').findOne({ _id: new ObjectId(a1._id) });
+  check('no image → a KHAREELAAL news card is attached at publication (never published without an image)', a1pub.featuredImage?.url && /news card/i.test(a1pub.featuredImage.credit || '') && a1pub.featuredImage.license === 'own' && a1pub.featuredImage.alt, a1pub.featuredImage);
   const h1 = await db.collection('articlehistories').find({ article: new ObjectId(a1._id) }).toArray();
   const actor = (action) => String(h1.find((h) => h.action === action)?.actor || '');
   check('history records who submitted, requested changes, edited, approved and published', actor('submitted') === repU.id && actor('changes_requested') === adminU.id && actor('admin_approved') === adminU.id && actor('published') === adminU.id && h1.some((h) => h.action === 'edited' && String(h.actor) === adminU.id), h1.map((h) => [h.action, h.actorName]));

@@ -10,7 +10,7 @@ import { queueItem } from '../services/newsAutomation/generator';
 import { dashboardStats, getItemDetail, listItems, listLogs, queueCounts } from '../services/newsAutomation/queries';
 import { assertSafeUrl, FetchError } from '../services/newsAutomation/safeFetch';
 import { getAutomationSettings, usageSnapshot } from '../services/newsAutomation/settings';
-import { ensureFeaturedImage, imageUsageSnapshot, listImageAssets } from '../services/newsAutomation/images';
+import { backfillPublishedImages, ensureFeaturedImage, imageUsageSnapshot, listImageAssets } from '../services/newsAutomation/images';
 import { aiImageProviderConfigured, defaultImageModel } from '../services/newsAutomation/images/aiImage';
 import { licensedProviderConfigured } from '../services/newsAutomation/images/licensed';
 import { catalogStatus, syncCatalog } from '../services/newsAutomation/sourceCatalog';
@@ -453,6 +453,16 @@ export async function images(req: Request, res: Response) {
 export async function articleImages(req: Request, res: Response) {
   const data = await ImageAssetModel.find({ article: id(req) }).sort({ createdAt: -1 }).limit(30).lean();
   sendSuccess(res, data);
+}
+
+/** Images for published articles that have none (dry run unless apply). */
+export async function backfillImages(req: Request, res: Response) {
+  const apply = req.body?.apply === true;
+  if (apply && !hasPermission(req.user!.permissions, 'articles.publish')) throw ApiError.forbidden('Changing the image of a published article needs the "Publish" permission.');
+  const results = await backfillPublishedImages({ dryRun: !apply, limit: req.body?.limit, actorId: req.user!.id });
+  const byStatus = results.reduce<Record<string, number>>((acc, r) => ({ ...acc, [`${r.status}${r.kind ? `:${r.kind}` : ''}`]: (acc[`${r.status}${r.kind ? `:${r.kind}` : ''}`] || 0) + 1 }), {});
+  if (apply) await recordAudit(req, 'news_automation.image_backfill', 'Article', '', { byStatus, count: results.length });
+  sendSuccess(res, { dryRun: !apply, total: results.length, byStatus, results });
 }
 
 export async function generateArticleImage(req: Request, res: Response) {

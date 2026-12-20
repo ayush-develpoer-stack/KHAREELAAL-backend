@@ -137,7 +137,7 @@ export async function currentPacing(settings: AutomationSettingsDoc, now = new D
     dayStart: istDayStart(now),
     maxAiCallsPerCycle: settings.maxAiCallsPerCycle ?? 1,
     // An admin's "Fetch now" is not held back by the gap / spread (the daily limit and per-cycle cap still apply).
-    minMinutesBetweenPublishes: opts.manual ? 0 : (settings.minMinutesBetweenPublishes ?? 30),
+    minMinutesBetweenPublishes: opts.manual ? 0 : (settings.minMinutesBetweenPublishes ?? 20),
     spreadAcrossDay: opts.manual ? false : (settings.spreadAiCallsAcrossDay ?? true),
     maxPerDay: settings.maxGenerationsPerDay,
     usedToday,
@@ -179,7 +179,7 @@ export async function automationHealth(now = new Date()) {
       slotsNow: pacing.plan.slots,
       nextDraftAt: pacing.plan.nextDraftAt,
       maxAiCallsPerCycle: settings.maxAiCallsPerCycle ?? 1,
-      minMinutesBetweenPublishes: settings.minMinutesBetweenPublishes ?? 30,
+      minMinutesBetweenPublishes: settings.minMinutesBetweenPublishes ?? 20,
       spreadAcrossDay: settings.spreadAiCallsAcrossDay ?? true,
     },
     active,

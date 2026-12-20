@@ -125,6 +125,11 @@ const aiMetaSchema = new Schema(
           default: undefined,
         },
         reasons: { type: [String], default: undefined },
+        /** 'recheck' when decided by the re-check action. */
+        mode: { type: String, trim: true },
+        /** Local rewrites made before publishing (no AI): removed risky / unsupported / copied sentences, added source note. */
+        rewrites: { type: [new Schema({ kind: String, reason: String, text: String }, { _id: false })], default: undefined },
+        removedPlaceholders: { type: Number },
       },
       { _id: false },
     ), default: undefined },

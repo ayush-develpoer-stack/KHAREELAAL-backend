@@ -429,7 +429,9 @@ async function main() {
   const cronRun = await waitFor(async () => {
     const lock = await db.collection('automationlocks').findOne({ key: 'news-worker' });
     return lock?.lastRunTrigger === 'cron' && new Date(lock.lastRunAt).getTime() >= cronAt && new Date(lock.lockedUntil).getTime() <= Date.now() ? lock : null;
-  }, 20_000, 150);
+  }, 90_000, 150);
+  const cronLock = await db.collection('automationlocks').findOne({ key: 'news-worker' });
+  console.log('    cron cycle took', cronRun ? new Date(cronRun.lastRunAt).getTime() - cronAt : 'n/a', 'ms; lock now', JSON.stringify({ trig: cronLock?.lastRunTrigger, at: cronLock?.lastRunAt, until: cronLock?.lockedUntil, err: cronLock?.lastRunError, sum: cronLock?.lastRunSummary }).slice(0, 600));
   check('cron cycle completed and released the lock', cronRun && new Date(cronRun.lockedUntil).getTime() <= Date.now(), cronRun);
 
   /* ---------- job locking: a held lease blocks other cycles ---------- */

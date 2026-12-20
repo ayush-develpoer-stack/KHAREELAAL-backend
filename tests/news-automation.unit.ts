@@ -580,11 +580,11 @@ async function main() {
     check('STILL HELD (d): an uncleaned placeholder blocks', !hb.checkFactCheck(base({ hiText: dragonHi })).passed);
 
     // Pre-check before spending an AI call
-    check('pre-check: election story from a non-official source is skipped', hb.precheckSourceRisk([{ ...licensed[0], title: 'How two elections reshaped the India–Bangladesh border' }]).some((r) => r.startsWith('(e)')));
+    check('pre-check: election story is NOT skipped any more ((e) is rewritten, not held)', hb.precheckSourceRisk([{ ...licensed[0], title: 'How two elections reshaped the India–Bangladesh border' }]).length === 0);
     check('pre-check: allegation wording from a non-official source is skipped', hb.precheckSourceRisk([{ ...licensed[0], title: 'Contractor accused of bribery in road project' }]).some((r) => r.startsWith('(a)')));
     check('pre-check: communal riot is skipped', hb.precheckSourceRisk([{ ...licensed[0], title: 'Communal clash in town' }]).some((r) => r.startsWith('(b)')));
-    check('pre-check: home remedy is skipped', hb.precheckSourceRisk([{ ...licensed[0], title: 'सर्दी के घरेलू नुस्खे' }]).some((r) => r.startsWith('(g)')));
-    check('pre-check: viral claim from a non-official source is skipped', hb.precheckSourceRisk([{ ...licensed[0], title: 'Viral video claims flood in city' }]).some((r) => r.startsWith('(c)')));
+    check('pre-check: health story is NOT skipped any more ((g) is rewritten)', hb.precheckSourceRisk([{ ...licensed[0], title: 'सर्दी के घरेलू नुस्खे' }]).length === 0);
+    check('pre-check: viral-claim story is NOT skipped any more ((c) is rewritten)', hb.precheckSourceRisk([{ ...licensed[0], title: 'Viral video claims flood in city' }]).length === 0);
     check('pre-check: NASA science story is NOT skipped', hb.precheckSourceRisk([{ ...official[0], title: 'NASA’s Dragonfly Gears Up to Probe Titan', description: 'Science instruments continue to arrive at APL.' }]).length === 0);
     check('pre-check: a discussion ("चर्चा") story is NOT skipped', hb.precheckSourceRisk([{ ...licensed[0], title: 'डिजिटल निगरानी पर चर्चा', description: 'राज्य हिंसा से सुरक्षा' }]).length === 0);
     check('pre-check: official election notice is not skipped for lack of an official source', !hb.precheckSourceRisk([{ ...official[0], title: 'Election Commission announces bypoll schedule' }]).some((r) => r.includes('without an official source')));
@@ -596,6 +596,76 @@ async function main() {
     check('needs_research: dropped after 24 h without a second source', needsResearchDecision({ item: { source: 'gv', since: at(1) }, members: [gv], now: new Date(at(1).getTime() + 25 * 3600_000) }).action === 'drop');
     check('needs_research: a new rights-cleared source → requeued', needsResearchDecision({ item: { source: 'gv', since: at(1) }, members: [gv, { source: 'mygov', sourceName: 'MyGov', rightsMode: 'official_public', createdAt: at(5) }], now: at(6) }).action === 'requeue');
     check('needs_research: a headline-only source does not count', needsResearchDecision({ item: { source: 'gv', since: at(1) }, members: [gv, { source: 'x', sourceName: 'X', rightsMode: 'metadata_only', createdAt: at(5) }], now: at(6) }).action === 'wait');
+  }
+
+  {
+    console.log('\nMaximum auto-publish (2026-12-20): rewrite instead of hold, number units, images');
+    const hb = await import('../src/services/newsAutomation/hardBlocks');
+    const ap = await import('../src/services/newsAutomation/autoPublish');
+    const { checkClaims } = await import('../src/services/newsAutomation/factCheck');
+    const img = await import('../src/services/newsAutomation/images');
+    const card = await import('../src/services/newsAutomation/images/newsCard');
+    const sharpLib = (await import('sharp')).default;
+    const licensed = [{ trustLevel: 'high', rightsMode: 'licensed', title: 'x', description: '' }];
+    const official = [{ trustLevel: 'official', rightsMode: 'official_public', title: 'x', description: '' }];
+    const ok = [{ text: 'a', type: 'confirmed', check: 'supported' }];
+    const base = (o: Partial<Parameters<typeof hb.evaluateHardBlocks>[0]> = {}) => ({ hiText: '', enText: '', claims: ok, aiSensitivity: [], sources: licensed, conflicts: 0, sufficientInformation: true, ...o });
+
+    // Only a, b, d remain in evaluateHardBlocks (f is in autoPublish.ts)
+    const keys = hb.evaluateHardBlocks(base()).map((c) => c.key);
+    check('hard-blocks kept: (a), (b), (d) only (+ (f) in autoPublish)', keys.join(',') === 'hb_allegation,hb_communal,hb_fact_check', keys);
+    check('(a) still held: allegation from a non-official source', !hb.checkAllegations(base({ hiText: 'ठेकेदार पर रिश्वत लेने का आरोप' })).passed);
+    check('(b) still held: communal tension', !hb.checkCommunalTension(base({ hiText: 'मस्जिद के पास पथराव, तनाव' })).passed);
+
+    // (c) / (e) / (g) → sentence rewrite
+    const elect = { sources: licensed, aiSensitivity: [], fullText: 'उपचुनाव में मतदान हुआ' };
+    check('(e) speculation sentence in an election story is flagged for removal', hb.riskySentence('सर्वे के मुताबिक कांग्रेस जीत सकती है।', elect).some((r) => r.rule === 'e'));
+    check('(e) factual election sentence is kept', hb.riskySentence('उपचुनाव में 62 प्रतिशत मतदान हुआ।', elect).length === 0);
+    check('(e) "forecast" outside an election story is kept (weather)', hb.riskySentence('मौसम विभाग का forecast है कि बारिश होगी।', { sources: licensed, aiSensitivity: [], fullText: 'मौसम' }).length === 0);
+    const health = { sources: licensed, aiSensitivity: ['health'], fullText: 'अस्पताल में बुखार के मरीज' };
+    check('(g) dosage sentence is flagged', hb.riskySentence('मरीज रोज़ 500 मिलीग्राम पैरासिटामोल लें।', health).some((r) => r.rule === 'g'));
+    check('(g) home remedy sentence is flagged', hb.riskySentence('काढ़ा पीने से बुखार ठीक होता है।', health).some((r) => r.rule === 'g'));
+    check('(g) hospital news sentence is kept', hb.riskySentence('जिला अस्पताल में 20 नए बिस्तर जोड़े गए।', health).length === 0);
+    check('(g) official health announcement may name a medicine', hb.riskySentence('शिविर में आयरन टैबलेट बांटी जाएंगी।', { sources: official, aiSensitivity: ['health'], fullText: 'स्वास्थ्य विभाग का टीकाकरण शिविर' }).length === 0);
+    check('(c) viral-claim sentence from a non-official source is flagged', hb.riskySentence('सोशल मीडिया पर वायरल वीडियो में दावा किया गया।', { sources: licensed, aiSensitivity: [], fullText: '' }).some((r) => r.rule === 'c'));
+    check('(c) official source may mention a viral rumour (fact check by police)', hb.riskySentence('पुलिस ने वायरल अफवाह को फर्जी बताया।', { sources: official, aiSensitivity: [], fullText: '' }).length === 0);
+    const docOf = (...paras: string[]) => ({ type: 'doc' as const, content: paras.map((t) => ({ type: 'paragraph', content: [{ type: 'text', text: t }] })) });
+    const rw = ap.removeSentencesInDoc(docOf('उपचुनाव में 62 प्रतिशत मतदान हुआ। सर्वे के मुताबिक कांग्रेस जीत सकती है।', 'एग्जिट पोल में भाजपा आगे।'), (s) => (hb.riskySentence(s, elect).length ? 'e' : null));
+    const rwText = JSON.stringify(rw.doc);
+    check('rewrite: speculation sentences removed, fact kept, empty paragraph dropped', rw.removed.length === 2 && rwText.includes('62 प्रतिशत') && !rwText.includes('सर्वे') && !rwText.includes('एग्जिट') && (rw.doc?.content.length || 0) === 1, rw);
+    check('rewrite: appendParagraph adds the source note', JSON.stringify(ap.appendParagraph(docOf('क'), 'यह खबर NASA की ओर से जारी जानकारी पर आधारित है।')).includes('NASA की ओर से'));
+    check('split: Hindi danda and English full stop', hb.splitSentences('पहला वाक्य। दूसरा वाक्य! Third one. Fourth?').length === 4);
+
+    // Number formats in the claim check
+    check('numbers: "1.5 लाख" matches "150,000"', hb.missingNumbersIn('1.5 लाख किसानों को लाभ', '150,000 farmers benefit').length === 0);
+    check('numbers: "250 करोड़" matches "Rs 250 crore"', hb.missingNumbersIn('250 करोड़ की परियोजना', 'Rs 250 crore project').length === 0);
+    check('numbers: "2.5 billion" matches "2,500 million"', hb.missingNumbersIn('2.5 billion dollars', '2,500 million dollars').length === 0);
+    check('numbers: Devanagari digits "१५०" match "150"', hb.missingNumbersIn('१५० बसें', '150 buses').length === 0);
+    check('numbers: a different amount is still missing', hb.missingNumbersIn('300 करोड़ की परियोजना', 'Rs 250 crore project').join() === '300');
+    check('claim check uses units: "1.5 लाख" claim supported by "150000"', checkClaims({ claims: [{ text: 'योजना से 1.5 लाख किसान लाभान्वित', type: 'official_claim', sources: [1] }], material: [{ name: 'MyGov', usable: true, text: 'Scheme benefits 150000 farmers' }], editorNotes: '', categories: [], sourcesConflict: false, sufficientInformation: true, sensitivity: [] }).claims[0].check === 'supported');
+    check('places: Hindi "भोपाल" vs English "Bhopal" already match (district list)', checkClaims({ claims: [{ text: 'भोपाल में नई बसें', type: 'confirmed', sources: [1] }], material: [{ name: 'X', usable: true, text: 'New buses in Bhopal' }], editorNotes: '', categories: [{ _id: '1', name: 'भोपाल', englishName: 'Bhopal', isDistrict: true } as any], sourcesConflict: false, sufficientInformation: true, sensitivity: [] }).claims[0].check === 'supported');
+
+    // Pre-check: only (a) and (b)
+    check('pre-check: allegation still skipped (a)', hb.precheckSourceRisk([{ ...licensed[0], title: 'Contractor accused of bribery' }]).some((r) => r.startsWith('(a)')));
+    check('pre-check: communal still skipped (b)', hb.precheckSourceRisk([{ ...licensed[0], title: 'Communal clash in town' }]).some((r) => r.startsWith('(b)')));
+
+    // Images: licence filters, order, fallback card
+    check('image: stock photo with people is refused', img.stockShowsPeople('Smiling businessman in office') && img.stockShowsPeople('portrait of a woman') && !img.stockShowsPeople('rain clouds over a city skyline'));
+    check('image: third-party credit in a NASA feed item is not reused', img.thirdPartyCredited('The final ESA/Hubble Picture of the Month') && img.thirdPartyCredited('Photo: Getty Images') && !img.thirdPartyCredited('Four Expedition 75 flight engineers pose aboard the station'));
+    const { classifyCommonsLicense } = await import('../src/services/newsAutomation/images/licensed');
+    const lic = (code: string, extra: Record<string, string> = {}) => classifyCommonsLicense(Object.fromEntries(Object.entries({ License: code, LicenseShortName: code, ...extra }).map(([k, v]) => [k, { value: v }])));
+    check('Commons: CC0 / CC BY / CC BY-SA accepted', lic('cc0').ok && lic('cc-by-4.0').ok && lic('cc-by-sa-4.0').ok);
+    check('Commons: NC / ND / unknown / restricted refused', !lic('cc-by-nc-4.0').ok && !lic('cc-by-nd-4.0').ok && !lic('gfdl').ok && !lic('cc-by-4.0', { Restrictions: 'personality' }).ok);
+    const cardPng = await card.renderNewsCard({ headline: 'मध्य प्रदेश में किसानों के लिए नई योजना: क्षेत्रीय कृषि केंद्रों में प्रशिक्षण शुरू', category: 'मध्य प्रदेश' });
+    const meta = await sharpLib(cardPng).metadata();
+    check('news card: 1200×630 PNG', meta.width === 1200 && meta.height === 630 && meta.format === 'png', meta);
+    // stats() reads the input image, so the crop is materialised first.
+    const stats = await sharpLib(await sharpLib(cardPng).extract({ left: 60, top: 260, width: 1080, height: 200 }).png().toBuffer()).stats();
+    const whiteish = stats.channels.slice(0, 3).every((c) => c.max > 240);
+    check('news card: Hindi headline is drawn (white text pixels in the headline area)', whiteish, stats.channels.map((c) => c.max));
+    const plain = await sharpLib(await sharpLib(await card.renderNewsCard({ headline: 'क', category: '' })).extract({ left: 60, top: 400, width: 1080, height: 100 }).png().toBuffer()).stats();
+    check('news card: a 1-letter headline leaves the lower area empty (text placement is real)', plain.channels.slice(0, 3).every((c) => c.max < 200), plain.channels.map((c) => c.max));
+    check('news card: headline tidied (no placeholders, ≤160 chars)', !card.cardHeadline('शीर्षक [पुष्टि करें: नाम]').includes('[') && card.cardHeadline('क '.repeat(200)).length <= 161);
   }
 
   console.log(`\n${passed} passed, ${failed} failed`);

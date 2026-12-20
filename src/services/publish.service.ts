@@ -17,6 +17,7 @@ import { notifyPermission, notifyUsers } from './notification.service';
 import { hasPermission, resolveRole } from './rbac.service';
 import { onArticlePublished } from './social/social.service';
 import { revalidateArticle } from './revalidate.service';
+import { ensureImageForPublish } from './newsAutomation/images';
 
 /**
  * Editorial workflow (state machine). Every transition:
@@ -189,6 +190,20 @@ async function transition(
   await recordHistory(article._id, action, actor, { from, to, note, meta });
 }
 
+/**
+ * No article goes live without an image: an article without one gets the automatic image (AI drafts: source
+ * image / licensed photo / news card; newsroom articles: the KHAREELAAL news card). Fails only if even the
+ * news card cannot be made.
+ */
+async function attachImageBeforePublish(article: ArticleDocument, actorId?: string) {
+  if (article.featuredImage?.url) return;
+  if (!(await ensureImageForPublish(String(article._id), actorId))) {
+    throw ApiError.badRequest('The article has no image and the automatic news card could not be created. Add a featured image and try again.');
+  }
+  const fresh = await ArticleModel.findById(article._id).select('featuredImage').lean();
+  if (fresh?.featuredImage) article.set('featuredImage', fresh.featuredImage);
+}
+
 /** Marks the reader submission an article came from as published (if any). */
 async function markSourceSubmissionPublished(article: { _id: unknown; sourceSubmission?: unknown }) {
   if (!article.sourceSubmission) return;
@@ -326,6 +341,7 @@ export async function publishNow(id: string, actor: WorkflowActor, approveAiCont
     article.status = 'admin_approved';
   }
   await ensureApproved(article, actor, approveAiContent);
+  await attachImageBeforePublish(article, actor.id);
 
   // Keep the original publication date when re-publishing a previously unpublished story.
   if (!article.publishedAt) article.publishedAt = new Date();
@@ -464,6 +480,7 @@ export async function executePublishJob(job: ScheduledJobDocument): Promise<'pub
     throw new Error('AI-generated article has no editorial approval; refusing to publish');
   }
   assertPublishable(article);
+  await attachImageBeforePublish(article);
 
   const now = new Date();
   const result = await ArticleModel.updateOne(

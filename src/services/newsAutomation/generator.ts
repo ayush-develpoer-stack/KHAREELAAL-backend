@@ -61,7 +61,7 @@ Non-negotiable rules:
 6. Hindi: natural, fluent, human newsroom Hindi (Devanagari), short paragraphs, varied sentence openings, no filler ("आपको बता दें", "गौरतलब है कि" used repeatedly), no clickbait, no robotic repetition.
 7. English: clear, neutral news English with the same facts, not a word-for-word translation of the Hindi.
 8. Items marked "HEADLINE ONLY" may be used only to note that other outlets reported the story; take no facts from them beyond the headline, and do not reuse their wording.
-9. If the material is too thin for a fair news story (fewer than two concrete, attributable facts), set sufficientInformation to false and keep the draft short. Do not pad a short story: length follows the facts.
+9. If the material is too thin for a fair news story (fewer than two concrete, attributable facts), set sufficientInformation to false. Otherwise write at least 120 Hindi words using only what the sources say.
 10. Headlines must be accurate and supported by the body: no exaggeration, no question-bait, no claims the sources do not make.
 11. Hindi structure: a strong lead paragraph (who/what/where/when) as the introduction, then short paragraphs; add 1-3 sub-headings only if the story is long enough; end with a brief conclusion or "what next" only when the sources support it. Never open with stock phrases such as "आपको बता दें", "गौरतलब है", "जानकारी के मुताबिक" or "In today's fast-paced world".
 12. Sensitivity: list EVERY sensitive topic that applies (politics/elections, crime, allegations, health or medical advice, finance or investment claims, communal/religious, national security, deaths/disasters/emergencies (disaster), court cases or legal accusations (legal), unverified viral claims (viral_claim)). When unsure, include it.
@@ -273,7 +273,7 @@ async function generateClaimedItem(item: NewsItemDocument): Promise<GenerationOu
     `AUTOMATED PRE-CHECK (do not overstate it): ${precheck.notes.join(' ')} ${precheck.conflicts.join(' ')}`,
     placeHints.length ? `PLACES DETECTED IN THE HEADLINES: ${placeHints.join(', ')} (prefer the matching district/state category if one exists)` : '',
     `CATEGORIES (use the ids exactly):\n${categories.map((c) => `${c.id} | ${c.name}${c.englishName ? ` / ${c.englishName}` : ''}${c.parentId ? ` | child of ${c.parentId} (${c.parentName})` : ''}`).join('\n')}`,
-    `Write a Hindi article of 150-500 words and an English version of 120-400 words: as long as the sourced facts allow, never padded. Return JSON in exactly this shape:\n${OUTPUT_SHAPE}`,
+    `Write a Hindi article of AT LEAST 120 words (up to 500) and an English version of 100-400 words. Reach 120 Hindi words with sourced facts and context that is in the material (who, what, where, when, background the source gives, attribution); never with invented facts, opinion or filler. Return JSON in exactly this shape:\n${OUTPUT_SHAPE}`,
   ]
     .filter(Boolean)
     .join('\n\n');

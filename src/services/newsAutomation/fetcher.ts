@@ -141,7 +141,7 @@ export async function testFeed(
   try {
     const parsed = parseFeed(source, res.body);
     const empty = parsed.entries === 0;
-    const common = { httpStatus: res.status, contentType, format: parsed.format, feedTitle: parsed.title, validFeed: true, empty, entries: parsed.entries, itemsFound: parsed.items.length, sample: parsed.items.slice(0, 5) };
+    const common = { httpStatus: res.status, contentType, format: parsed.format, feedTitle: parsed.title, validFeed: true, empty, entries: parsed.entries, itemsFound: parsed.items.length, sample: parsed.items.slice(0, 5).map(({ imageUrl: _image, ...rest }) => rest) };
     if (!empty && parsed.items.length === 0) return fail('NO_USABLE_ITEMS', `The feed has ${parsed.entries} entries, but none has both a title and an http(s) link.`, common);
     if (!rights.valid) return fail('RIGHTS_INVALID', rights.message, common);
     return {
@@ -207,6 +207,8 @@ export async function ingestItem(source: NewsSourceDocument, item: ParsedFeedIte
     title: item.title,
     normalizedTitle,
     description: item.description,
+    // The publisher's image is kept only when its images may be reused (public domain / government material).
+    imageUrl: (source as any).imagesReusable && item.imageUrl ? item.imageUrl.slice(0, 2048) : '',
     sourcePublishedAt: item.publishedAt,
     categoryHint: item.category,
     sensitivity: detectSensitivity(text),

@@ -196,6 +196,8 @@ function newsDraftReply(user) {
   };
 }
 const feedLog = [];
+// A real 1600×900 JPEG for the "source image" step (a public-domain feed image).
+const SOURCE_JPEG = await (await import('sharp')).default(Buffer.from(Array.from({ length: 1600 * 900 * 3 }, (_, i) => (i * 7919) % 251)), { raw: { width: 1600, height: 900, channels: 3 } }).jpeg({ quality: 80 }).toBuffer();
 const imageLog = [];
 const STUB_PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(30_000, 3)]).toString('base64');
 function feedRoute(req, res) {
@@ -269,6 +271,13 @@ function feedRoute(req, res) {
       return res.end(rss([
         { t: 'जल संरक्षण निबंध प्रतियोगिता 2027', l: `${base}/plain/essay`, d: 'AUTOPUB_NOTICE_essay जिला कार्यालय के अनुसार जल संरक्षण निबंध प्रतियोगिता में 15 फरवरी तक 500 शब्दों के निबंध भेजे जा सकते हैं।' },
       ])), true;
+    case '/feeds/nasa-images.xml':
+      res.writeHead(200, { 'Content-Type': 'application/rss+xml' });
+      return res.end(`<?xml version="1.0" encoding="UTF-8"?><rss version="2.0"><channel><title>Stub NASA</title><item><title>IMGSRC Space station crew prepares new science experiment</title><link>${base}/nasa/iss-science?v=${u.search.slice(1)}</link><guid>${base}/nasa/iss-science?v=${u.search.slice(1)}</guid><pubDate>${new Date(Date.now() - 3600_000).toUTCString()}</pubDate><description>The crew aboard the space station prepared a new plant growth experiment on Thursday.</description><enclosure url="${base}/img/nasa-big.jpg" length="1000" type="image/jpeg"/></item></channel></rss>`), true;
+    case '/img/nasa-big.jpg':
+      imageLog.push({ api: 'download', path: u.pathname });
+      res.writeHead(200, { 'Content-Type': 'image/jpeg' });
+      return res.end(SOURCE_JPEG), true;
     case '/feeds/images.xml':
       res.writeHead(200, { 'Content-Type': 'application/rss+xml' });
       return res.end(rss([{ t: 'IMGTEST नर्मदा तट पर नया घाट तैयार, 2 करोड़ की लागत', l: `${base}/img-news/ghat`, d: 'जिला प्रशासन के अनुसार 2 करोड़ रुपये की लागत से नया घाट बनाया गया है।' }])), true;

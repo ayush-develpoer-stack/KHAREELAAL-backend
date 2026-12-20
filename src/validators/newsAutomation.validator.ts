@@ -146,11 +146,12 @@ export const automationSettingsSchema = z
   })
   .strict();
 
+export const imageBackfillSchema = z.object({ apply: z.boolean().optional(), limit: z.coerce.number().int().min(1).max(200).optional() }).strict();
 export const imageGenerateSchema = z.object({ mode: z.enum(['auto', 'licensed', 'ai']).optional() }).strict();
 export const imageListQuery = z.object({
   article: objectId.optional(),
   status: z.enum(['success', 'failed', 'skipped']).optional(),
-  kind: z.enum(['licensed', 'ai']).optional(),
+  kind: z.enum(['licensed', 'ai', 'source', 'card']).optional(),
   page: z.coerce.number().int().min(1).max(10000).optional(),
   limit: z.coerce.number().int().min(1).max(100).optional(),
 });

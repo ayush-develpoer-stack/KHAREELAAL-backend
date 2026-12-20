@@ -98,6 +98,11 @@ const newsSourceSchema = new Schema(
     /** Set by the worker after many failures in a row: fetched only every few hours until it works again (no repeated alerts). */
     autoPausedAt: { type: Date },
     autoPausedReason: { type: String, default: '' },
+    /** The publisher's own images may be reused (US public domain / government material with acknowledgement). Set from the catalog. */
+    imagesReusable: { type: Boolean, default: false },
+    imageLicense: { type: String, enum: ['', 'public_domain', 'government'], default: '' },
+    /** Credit line printed under a reused image, e.g. "NASA (public domain)". */
+    imageCredit: { type: String, trim: true, maxlength: 200, default: '' },
     /** Result of the last admin "Test" of this saved source (diagnostic only; does not change the fetch schedule). */
     lastTest: {
       type: new Schema(

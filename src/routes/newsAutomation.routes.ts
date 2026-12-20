@@ -17,6 +17,7 @@ import {
   catalogSyncSchema,
   imageGenerateSchema,
   imageListQuery,
+  imageBackfillSchema,
   recheckSchema,
 } from '../validators/newsAutomation.validator';
 
@@ -55,6 +56,7 @@ router.get('/catalog', ctrl.catalog);
 router.post('/catalog/sync', requirePermission('automation.manage'), fetchLimiter, validate({ body: catalogSyncSchema }), ctrl.syncSourceCatalog);
 
 router.get('/images', validate({ query: imageListQuery }), ctrl.images);
+router.post('/images/backfill', requirePermission('automation.manage'), validate({ body: imageBackfillSchema }), ctrl.backfillImages);
 router.get('/articles/:id/images', params, ctrl.articleImages);
 router.post('/articles/:id/image', requirePermission('ai.use'), requireAnyPermission('articles.review', 'automation.manage'), aiLimiter, validate({ params: idParams, body: imageGenerateSchema }), ctrl.generateArticleImage);
 

@@ -52,6 +52,8 @@ const newsItemSchema = new Schema(
     normalizedTitle: { type: String, trim: true, maxlength: 500, default: '' },
     /** Plain-text feed summary (HTML stripped, capped). Discovery metadata, not article text. */
     description: { type: String, trim: true, maxlength: 1500, default: '' },
+    /** The feed item's own image, stored ONLY for sources whose images may be reused (NewsSource.imagesReusable). */
+    imageUrl: { type: String, trim: true, maxlength: 2048, default: '' },
     sourcePublishedAt: { type: Date },
     categoryHint: { type: String, trim: true, maxlength: 120, default: '' },
     /** Detected beats (keywords + source defaults). Discovery metadata; editors can filter on them. */

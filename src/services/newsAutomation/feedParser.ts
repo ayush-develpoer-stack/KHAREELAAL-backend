@@ -13,6 +13,29 @@ export interface ParsedFeedItem {
   description: string;
   publishedAt?: Date;
   category: string;
+  /** The item's image (enclosure / media:content / first <img>), used only for sources whose images may be reused. */
+  imageUrl?: string;
+}
+
+/** First image URL of a feed item: image enclosure, media:content/thumbnail, or the first <img> in its HTML. */
+export function feedImageUrl(it: any): string {
+  const ok = (u: unknown) => (typeof u === 'string' && /^https?:\/\/[^\s"'<>]+$/i.test(u.trim()) ? u.trim() : '');
+  for (const enc of asArray(it?.enclosure)) {
+    if (/^image\//i.test(String(enc?.['@_type'] || '')) && ok(enc?.['@_url'])) return ok(enc['@_url']);
+  }
+  for (const m of [...asArray(it?.['media:content']), ...asArray(it?.['media:group']?.['media:content'])]) {
+    const type = String(m?.['@_type'] || m?.['@_medium'] || '');
+    if ((/image/i.test(type) || /\.(jpe?g|png|webp)(\?|$)/i.test(String(m?.['@_url'] || ''))) && ok(m?.['@_url'])) return ok(m['@_url']);
+  }
+  for (const t of asArray(it?.['media:thumbnail'])) if (ok(t?.['@_url'])) return ok(t['@_url']);
+  for (const html of [textOf(it?.description), textOf(it?.['content:encoded']), textOf(it?.content), textOf(it?.summary)]) {
+    const m = /<img[^>]+src=["']([^"']+)["']/i.exec(html || '');
+    if (m) {
+      const url = ok(m[1].replace(/&amp;/g, '&'));
+      if (url) return url;
+    }
+  }
+  return '';
 }
 
 /**
@@ -167,6 +190,7 @@ export function parseFeedXml(input: string): { title: string; format: FeedFormat
         description: toPlainText(it.description),
         publishedAt: parseDate(it.pubDate ?? it.pubdate ?? it.PubDate ?? it['dc:date']),
         category: toPlainText(asArray(it.category)[0], 120),
+        imageUrl: feedImageUrl(it),
       })),
     };
   }
@@ -181,6 +205,7 @@ export function parseFeedXml(input: string): { title: string; format: FeedFormat
         guid: textOf(e.id).trim(),
         description: toPlainText(e.summary),
         publishedAt: parseDate(e.published ?? e.updated),
+        imageUrl: feedImageUrl(e),
         category: toPlainText(asArray(e.category).map((c: any) => c?.['@_term'] ?? c)[0], 120),
       })),
     };

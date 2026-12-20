@@ -1,6 +1,6 @@
 import type { FactCheckStatus } from '../../models';
 import { extractNumbers } from './dedupe';
-import { publicationDateNumbers } from './hardBlocks';
+import { missingNumbersIn, publicationDateNumbers } from './hardBlocks';
 import { placesIn, type CategoryLite } from './topics';
 
 /**
@@ -66,10 +66,10 @@ export function checkClaims(input: FactCheckInput): FactCheckResult {
       continue;
     }
     const basis = usableTexts.join('\n');
-    const basisNumbers = new Set(extractNumbers(basis));
     // A date written with a month name that equals a cited source's publication date is sourced too.
     const dateNumbers = publicationDateNumbers(c.text, usableDates);
-    const missingNumbers = extractNumbers(c.text).filter((n) => !basisNumbers.has(n) && !dateNumbers.has(n));
+    // Digits or value with its unit (1.5 लाख = 150000); a publication date counts as sourced too.
+    const missingNumbers = missingNumbersIn(c.text, basis).filter((n) => !dateNumbers.has(n));
     const basisPlaces = placesIn(basis, input.categories);
     const missingPlaces = [...placesIn(c.text, input.categories)].filter((p) => !basisPlaces.has(p));
     const problems: string[] = [];

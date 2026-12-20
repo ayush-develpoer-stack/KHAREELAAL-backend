@@ -1,8 +1,10 @@
-import { ArticleModel, AutomationCounterModel, CategoryModel, ImageAssetModel, MediaModel } from '../../../models';
+import sharp from 'sharp';
+import { ArticleModel, AutomationCounterModel, CategoryModel, ImageAssetModel, MediaModel, NewsItemModel, NewsSourceModel } from '../../../models';
 import type { ImageLicense } from '../../../models/shared';
 import { ApiError } from '../../../utils/ApiError';
 import { logger } from '../../../utils/logger';
 import { uploadImageBuffer } from '../../cloudinary.service';
+import { revalidateArticle } from '../../revalidate.service';
 import { raiseAlert } from '../alerts';
 import { FetchError, safeFetch } from '../safeFetch';
 import { getAutomationSettings, istDay, istDayStart, istMonthStart, type AutomationSettingsDoc } from '../settings';
@@ -10,6 +12,7 @@ import { aiImageProviderConfigured, buildImagePrompt, defaultImageModel, generat
 import { judgeRelevance } from './relevance';
 import { ImageSearchError, isRelevant, keywords, LICENSED_SEARCH, licensedProviderConfigured, relevance, type LicensedCandidate, type LicensedProvider } from './licensed';
 import { env } from '../../../config/env';
+import { CARD_CREDIT, renderNewsCard } from './newsCard';
 
 /**
  * Featured images for automated drafts.
@@ -17,7 +20,14 @@ import { env } from '../../../config/env';
  *   ensureFeaturedImage(articleId)  — called after every new automated draft (when images are enabled) and by the
  *                                     admin "Find / regenerate image" action.
  *
+ * Order (stops at the first that works):
+ *   1. source  — the story's own image, ONLY from a feed whose images may be reused (NASA, MyGov…), with credit
+ *   2. licensed — Wikimedia Commons (CC0 / PD / CC BY / CC BY-SA, per-file check), Pexels, Pixabay (keys optional)
+ *   3. ai      — AI illustration (paid; only when switched on)
+ *   4. card    — branded KHAREELAAL news card drawn in code (always works, $0)
+ *
  * Guarantees:
+ *   - Every article gets an image: the news card is the last step.
  *   - Never replaces an image an editor placed (only empty images or images this service placed).
  *   - One job per article at a time (article-level lock in ai.imageJob), bounded attempts, no infinite retries.
  *   - Licensed photos only after a per-file licence check; anything unclear is skipped, never used.
@@ -28,7 +38,7 @@ import { env } from '../../../config/env';
 export type ImageMode = 'auto' | 'licensed' | 'ai';
 export interface ImageOutcome {
   status: 'assigned' | 'pending' | 'off' | 'kept' | 'busy' | 'not_applicable';
-  kind?: 'licensed' | 'ai';
+  kind?: 'licensed' | 'ai' | 'source' | 'card';
   provider?: string;
   url?: string;
   message: string;
@@ -36,6 +46,27 @@ export interface ImageOutcome {
 }
 
 const LOCK_STALE_MS = 10 * 60_000;
+/** Photo search uses one AI relevance call; it is skipped (news card instead) when fewer AI calls than this are left today. */
+export const IMAGE_JUDGE_RESERVE = 8;
+/** Smallest source image that is used (smaller ones are icons or thumbnails). */
+const SOURCE_MIN_WIDTH = 800;
+const SOURCE_MIN_HEIGHT = 400;
+/** Feed text naming a third party as the image owner: the publisher's own-image permission does not cover it. */
+const THIRD_PARTY_CREDIT = /\b(esa|eso|jaxa|getty|reuters|afp|associated press|ap photo|shutterstock|alamy|pti|ani)\b|©|copyright/i;
+/** Stock photos showing people are never used: a stranger must not stand in for a named person in the news. */
+const STOCK_PEOPLE = /\b(man|men|woman|women|person|people|girl|girls|boy|boys|child|children|kid|kids|baby|portrait|face|selfie|businessman|businesswoman|couple|family|crowd|lady|gentleman|student|students|worker|workers|doctor|nurse|teacher|politician|model)\b/i;
+
+export function stockShowsPeople(text: string): boolean {
+  return STOCK_PEOPLE.test(text || '');
+}
+export function thirdPartyCredited(text: string): boolean {
+  return THIRD_PARTY_CREDIT.test(text || '');
+}
+
+async function aiCallsLeftToday(settings: AutomationSettingsDoc): Promise<number> {
+  const c = await AutomationCounterModel.findOne({ key: `gen:${istDay()}` }).select('count').lean();
+  return settings.maxGenerationsPerDay - (c?.count || 0);
+}
 const DOWNLOAD_MAX_BYTES = 15 * 1024 * 1024;
 
 /* ---------------- AI image limits (separate from text generation) ---------------- */
@@ -162,14 +193,25 @@ async function assign(articleId: string, expectedUrl: string | undefined, image:
 
 /* ---------------- main entry ---------------- */
 
-export async function ensureFeaturedImage(articleId: string, opts: { trigger: 'automation' | 'manual'; mode?: ImageMode; actorId?: string } = { trigger: 'automation' }): Promise<ImageOutcome> {
+export async function ensureFeaturedImage(
+  articleId: string,
+  opts: { trigger: 'automation' | 'manual'; mode?: ImageMode; actorId?: string; requireImage?: boolean } = { trigger: 'automation' },
+): Promise<ImageOutcome> {
   const settings = await getAutomationSettings();
   const attempts: ImageOutcome['attempts'] = [];
-  if (opts.trigger === 'automation' && !settings.imagesEnabled) return { status: 'off', message: 'Automatic featured images are switched off.', attempts };
+  // requireImage (publishing): an image is made even when automatic images are switched off (news card at least).
+  if (opts.trigger === 'automation' && !settings.imagesEnabled && !opts.requireImage) return { status: 'off', message: 'Automatic featured images are switched off.', attempts };
 
   const article = (await ArticleModel.findById(articleId).select('title status location focusKeyword featuredImage category en.title ai.newsItem ai.sensitivity ai.imageSuggestion ai.imageJob').lean()) as ArticleLean | null;
   if (!article) throw ApiError.notFound('Article not found');
-  if (!article.ai?.newsItem) return { status: 'not_applicable', message: 'Automatic images are only made for AI News Automation drafts.', attempts };
+  if (!article.ai?.newsItem) {
+    // Articles written by the newsroom: only the news card (photo search needs the AI's English keywords).
+    if (!opts.requireImage) return { status: 'not_applicable', message: 'Automatic images are only made for AI News Automation drafts.', attempts };
+    if (article.featuredImage?.url) return { status: 'kept', message: 'The article already has an image.', attempts };
+    const category = article.category ? await CategoryModel.findById(article.category).select('name').lean() : null;
+    const r = await tryCard(articleId, article, (category as any)?.name || '', opts, attempts);
+    return r ? { status: 'assigned', kind: 'card', provider: 'news-card', url: r.url, message: 'News card assigned.', attempts } : { status: 'pending', message: 'The news card could not be created.', attempts };
+  }
 
   // Never overwrite an editor's image: only an empty slot or our own active asset may be replaced.
   const currentUrl = article.featuredImage?.url || '';
@@ -181,9 +223,8 @@ export async function ensureFeaturedImage(articleId: string, opts: { trigger: 'a
     }
     if (opts.trigger === 'automation') return { status: 'kept', message: 'A featured image is already set.', attempts };
   }
-  if (opts.trigger === 'automation' && (article.ai.imageJob?.attempts || 0) >= settings.maxImageAttempts) {
-    return { status: 'pending', message: `Automatic image attempts exhausted (${settings.maxImageAttempts}); left for an editor.`, attempts };
-  }
+  // Photo search attempts are bounded; the news card is still made after that.
+  const searchExhausted = opts.trigger === 'automation' && (article.ai.imageJob?.attempts || 0) >= settings.maxImageAttempts;
 
   // Article-level lock (no two workers generating/downloading for one article → no duplicate charges).
   const now = new Date();
@@ -196,8 +237,10 @@ export async function ensureFeaturedImage(articleId: string, opts: { trigger: 'a
 
   const mode: ImageMode = opts.mode || 'auto';
   const strategy = settings.imageStrategy as string;
-  const order: ('licensed' | 'ai')[] =
+  const search: ('licensed' | 'ai')[] =
     mode === 'licensed' ? ['licensed'] : mode === 'ai' ? ['ai'] : strategy === 'licensed_only' ? ['licensed'] : strategy === 'ai_only' ? ['ai'] : strategy === 'ai_then_licensed' ? ['ai', 'licensed'] : ['licensed', 'ai'];
+  // auto: the story's own reusable image first, the photo search next, the news card always last.
+  const order: ('source' | 'licensed' | 'ai' | 'card')[] = mode === 'auto' ? ['source', ...(searchExhausted ? [] : search), 'card'] : search;
   const category = article.category ? await CategoryModel.findById(article.category).select('name englishName slug').lean() : null;
   const suggestion = article.ai.imageSuggestion || {};
   const alt = (suggestion.alt || article.title).slice(0, 300);
@@ -207,7 +250,23 @@ export async function ensureFeaturedImage(articleId: string, opts: { trigger: 'a
 
   try {
     for (const kind of order) {
-      if (kind === 'licensed') {
+      if (kind === 'source') {
+        const r = await trySource(articleId, article, alt, opts, attempts);
+        if (r) {
+          await finishJob({ status: 'done', kind: 'source', provider: r.provider, lastError: '' });
+          return { status: 'assigned', kind: 'source', provider: r.provider, url: r.url, message: `The source's own image (${r.provider}) assigned.`, attempts };
+        }
+      } else if (kind === 'card') {
+        const r = await tryCard(articleId, article, (category as any)?.name || '', opts, attempts);
+        if (r) {
+          await finishJob({ status: 'done', kind: 'card', provider: 'news-card', lastError: '' });
+          return { status: 'assigned', kind: 'card', provider: 'news-card', url: r.url, message: 'KHAREELAAL news card assigned (no suitable photo).', attempts };
+        }
+      } else if (kind === 'licensed') {
+        if ((await aiCallsLeftToday(settings)) < IMAGE_JUDGE_RESERVE) {
+          attempts.push({ kind: 'licensed', provider: '-', status: 'skipped', message: `Photo search skipped: fewer than ${IMAGE_JUDGE_RESERVE} AI calls left today (kept for drafting).` });
+          continue;
+        }
         const r = await tryLicensed(articleId, article, settings, alt, (category as any)?.englishName || (category as any)?.slug || '', opts, attempts);
         if (r) {
           await finishJob({ status: 'done', kind: 'licensed', provider: r.provider, lastError: '' });
@@ -260,6 +319,8 @@ async function tryLicensed(articleId: string, article: ArticleLean, settings: Au
       const relevant = found.candidates
         .map((c) => ({ c, r: relevance(terms, c.matchText) }))
         .filter(({ c }) => isRelevant(terms, c.matchText))
+        // Stock libraries: never a photo of people (it could be read as the person in the story).
+        .filter(({ c }) => c.provider === 'wikimedia' || !stockShowsPeople(`${c.title} ${c.matchText}`))
         .sort((a, b) => b.r.score - a.r.score || b.c.width - a.c.width);
       if (!relevant.length) {
         attempts.push({ kind: 'licensed', provider, status: 'skipped', message: `No relevant rights-cleared photo for "${terms.join(' ')}" (${found.candidates.length} licensed, ${found.rejected.length} refused on licence/size).` });
@@ -276,8 +337,9 @@ async function tryLicensed(articleId: string, article: ArticleLean, settings: Au
         return null;
       }
       if (verdict.index < 0) {
+        // One relevance call per article: when nothing fits, the news card is used instead of searching on.
         attempts.push({ kind: 'licensed', provider, status: 'skipped', message: `No candidate fits the story for "${terms.join(' ')}" (AI check: ${verdict.reason || 'none fits'}).` });
-        continue;
+        return null;
       }
       const chosen = relevant[verdict.index];
       for (const { c, r } of [chosen]) {
@@ -412,6 +474,129 @@ async function tryAi(articleId: string, article: ArticleLean, settings: Automati
     await ImageAssetModel.create({ article: articleId, kind: 'ai', provider, model: result.model, status: 'failed', trigger: opts.trigger, prompt, costUsd, costSource, error: `Upload failed: ${e.message}`.slice(0, 500), errorCode: e.code || 'UPLOAD_FAILED', createdBy: opts.actorId });
     return null;
   }
+}
+
+/** Step 1: the story's own image, only from a feed whose images may be reused (see NewsSource.imagesReusable). */
+async function trySource(articleId: string, article: ArticleLean, alt: string, opts: { trigger: 'automation' | 'manual'; actorId?: string }, attempts: ImageOutcome['attempts']) {
+  const item = article.ai?.newsItem ? await NewsItemModel.findById(article.ai.newsItem).select('cluster').lean() : null;
+  if (!item) return null;
+  const members = await NewsItemModel.find({ cluster: item.cluster || item._id, imageUrl: { $nin: ['', null] } }).select('source imageUrl title description url').lean();
+  if (!members.length) {
+    attempts.push({ kind: 'source', provider: '-', status: 'skipped', message: 'No reusable image in the source feed.' });
+    return null;
+  }
+  for (const m of members) {
+    const src = await NewsSourceModel.findById(m.source).select('name catalogKey imagesReusable imageLicense imageCredit attributionName termsUrl').lean();
+    if (!src?.imagesReusable) continue;
+    const provider = (src as any).catalogKey || 'source';
+    if (thirdPartyCredited(`${m.title} ${m.description || ''}`)) {
+      attempts.push({ kind: 'source', provider, status: 'skipped', message: 'The feed credits a third party for this item; its image is not reused.' });
+      continue;
+    }
+    try {
+      const file = await download(String(m.imageUrl));
+      const meta = await sharp(file.buffer).metadata();
+      if ((meta.width || 0) < SOURCE_MIN_WIDTH || (meta.height || 0) < SOURCE_MIN_HEIGHT) {
+        attempts.push({ kind: 'source', provider, status: 'skipped', message: `The source image is too small (${meta.width}×${meta.height}).` });
+        continue;
+      }
+      const credit = ((src as any).imageCredit || src.attributionName || src.name).slice(0, 200);
+      const license = ((src as any).imageLicense || 'government') as ImageLicense;
+      const caption = `तस्वीर: ${credit}`.slice(0, 500);
+      const licenseNote = `Image from the ${src.name} feed (${license === 'public_domain' ? 'public domain' : 'government material, reuse with acknowledgement'}) — ${m.url}`.slice(0, 300);
+      const uploaded = await store(article, file.buffer, { alt, caption, credit, license, licenseNote, originalName: String(m.imageUrl).split('/').pop() || 'source-image' });
+      const image = { url: uploaded.url, publicId: uploaded.publicId, width: uploaded.width, height: uploaded.height, alt, caption, credit, license, licenseNote };
+      const asset = await ImageAssetModel.create({
+        article: articleId, kind: 'source', provider, status: 'success', trigger: opts.trigger, url: uploaded.url, publicId: uploaded.publicId,
+        width: uploaded.width, height: uploaded.height, bytes: uploaded.bytes, originalUrl: m.imageUrl, sourcePage: m.url, title: m.title,
+        creator: credit, licenseName: license === 'public_domain' ? 'Public domain (US Government work)' : 'Government material (reuse with acknowledgement)',
+        licenseUrl: (src as any).termsUrl || '', license, attributionRequired: true, attributionText: credit,
+        copyrightStatus: license === 'public_domain' ? 'Public domain' : 'Reproduction permitted with acknowledgement', createdBy: opts.actorId,
+      });
+      if (!(await assign(articleId, article.featuredImage?.url || undefined, image, uploaded.publicId))) {
+        await ImageAssetModel.updateOne({ _id: asset._id }, { $set: { status: 'skipped', error: 'The article image changed meanwhile; not replaced.' } });
+        return null;
+      }
+      await ImageAssetModel.updateMany({ article: articleId, _id: { $ne: asset._id } }, { $set: { active: false } });
+      await ImageAssetModel.updateOne({ _id: asset._id }, { $set: { active: true } });
+      attempts.push({ kind: 'source', provider, status: 'success', message: `${src.name} image (${credit})` });
+      return { provider, url: uploaded.url };
+    } catch (err) {
+      attempts.push({ kind: 'source', provider, status: 'failed', message: (err as Error).message.slice(0, 200) });
+    }
+  }
+  return null;
+}
+
+/** Step 4 (always works): the branded news card with the Hindi headline. */
+async function tryCard(articleId: string, article: ArticleLean, categoryName: string, opts: { trigger: 'automation' | 'manual'; actorId?: string }, attempts: ImageOutcome['attempts']) {
+  try {
+    const buffer = await renderNewsCard({ headline: article.title, category: categoryName });
+    const alt = `${article.title} — खबरीलाल न्यूज़ कार्ड`.slice(0, 300);
+    const licenseNote = 'News card generated by KHAREELAAL (logo, headline and category; no photograph)';
+    const uploaded = await store(article, buffer, { alt, caption: '', credit: CARD_CREDIT, license: 'own', licenseNote, originalName: `news-card-${articleId}.png` });
+    const image = { url: uploaded.url, publicId: uploaded.publicId, width: uploaded.width, height: uploaded.height, alt, caption: '', credit: CARD_CREDIT, license: 'own', licenseNote };
+    const asset = await ImageAssetModel.create({
+      article: articleId, kind: 'card', provider: 'news-card', status: 'success', trigger: opts.trigger, url: uploaded.url, publicId: uploaded.publicId,
+      width: uploaded.width, height: uploaded.height, bytes: uploaded.bytes, license: 'own', licenseName: 'Own work (KHAREELAAL)', attributionText: CARD_CREDIT,
+      copyrightStatus: 'Own graphic', createdBy: opts.actorId,
+    });
+    if (!(await assign(articleId, article.featuredImage?.url || undefined, image, uploaded.publicId))) {
+      await ImageAssetModel.updateOne({ _id: asset._id }, { $set: { status: 'skipped', error: 'The article image changed meanwhile; not replaced.' } });
+      return null;
+    }
+    await ImageAssetModel.updateMany({ article: articleId, _id: { $ne: asset._id } }, { $set: { active: false } });
+    await ImageAssetModel.updateOne({ _id: asset._id }, { $set: { active: true } });
+    attempts.push({ kind: 'card', provider: 'news-card', status: 'success', message: 'News card created.' });
+    return { url: uploaded.url };
+  } catch (err) {
+    attempts.push({ kind: 'card', provider: 'news-card', status: 'failed', message: (err as Error).message.slice(0, 200) });
+    await ImageAssetModel.create({ article: articleId, kind: 'card', provider: 'news-card', status: 'failed', trigger: opts.trigger, error: (err as Error).message.slice(0, 500), errorCode: 'CARD_FAILED', createdBy: opts.actorId }).catch(() => undefined);
+    logger.error(`News card for ${articleId} failed`, err);
+    return null;
+  }
+}
+
+/**
+ * Called right before ANY publication (automatic, manual or scheduled): an article without an image gets one
+ * (AI drafts: the full pipeline; newsroom articles: the news card). Returns true when the article has an image.
+ */
+export async function ensureImageForPublish(articleId: string, actorId?: string): Promise<boolean> {
+  const has = async () => Boolean((await ArticleModel.findById(articleId).select('featuredImage.url').lean())?.featuredImage?.url);
+  if (await has()) return true;
+  try {
+    await ensureFeaturedImage(articleId, { trigger: 'automation', requireImage: true, actorId });
+  } catch (err) {
+    logger.warn(`Image before publishing ${articleId}: ${(err as Error).message}`);
+  }
+  return has();
+}
+
+/**
+ * Gives every published article without an image one (same pipeline: source image, photo, news card) and
+ * refreshes its pages. dryRun lists them only.
+ */
+export async function backfillPublishedImages(opts: { dryRun: boolean; limit?: number; actorId?: string }) {
+  const list = await ArticleModel.find({ status: 'published', isTestData: { $ne: true }, $or: [{ featuredImage: { $exists: false } }, { featuredImage: null }, { 'featuredImage.url': { $in: [null, ''] } }] })
+    .select('_id title slug ai.newsItem')
+    .sort({ publishedAt: -1 })
+    .limit(Math.min(opts.limit || 100, 200))
+    .lean();
+  const results: { articleId: string; title: string; slug: string; status: string; kind?: string; provider?: string }[] = [];
+  for (const a of list) {
+    if (opts.dryRun) {
+      results.push({ articleId: String(a._id), title: a.title, slug: a.slug, status: 'missing' });
+      continue;
+    }
+    try {
+      const outcome = await ensureFeaturedImage(String(a._id), { trigger: 'automation', requireImage: true, actorId: opts.actorId });
+      results.push({ articleId: String(a._id), title: a.title, slug: a.slug, status: outcome.status, kind: outcome.kind, provider: outcome.provider });
+      if (outcome.status === 'assigned') revalidateArticle(a._id, 'image backfill');
+    } catch (err) {
+      results.push({ articleId: String(a._id), title: a.title, slug: a.slug, status: `error: ${(err as Error).message.slice(0, 120)}` });
+    }
+  }
+  return results;
 }
 
 /** Fire-and-forget wrapper for the generation pipeline: never throws, never blocks publishing rules. */

@@ -39,7 +39,7 @@ const automationSettingsSchema = new Schema(
     /** AI drafting calls one automatic cycle may make. 0 = no automatic drafting. */
     maxAiCallsPerCycle: { type: Number, min: 0, max: 10, default: 1 },
     /** Minimum minutes after an auto-published article before the next automatic draft (held drafts don't count). */
-    minMinutesBetweenPublishes: { type: Number, min: 0, max: 720, default: 30 },
+    minMinutesBetweenPublishes: { type: Number, min: 0, max: 720, default: 20 },
     /** Never use more of the daily allowance than the share of the day that has passed (+2). */
     spreadAiCallsAcrossDay: { type: Boolean, default: true },
     aiProvider: { type: String, enum: AI_PROVIDERS, default: 'openrouter' },

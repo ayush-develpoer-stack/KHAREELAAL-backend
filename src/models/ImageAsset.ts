@@ -9,7 +9,8 @@ import { IMAGE_LICENSES, stripVersion, TEST_DATA_FIELD } from './shared';
  * drop the licence evidence. The article's own `featuredImage.license/credit/licenseNote` repeat the
  * essentials for the public page and the publishing checks.
  */
-export const IMAGE_ASSET_KINDS = ['licensed', 'ai'] as const;
+/** licensed = Commons/Pexels/Pixabay; source = the story's own image from a reusable (public-domain/government) feed; card = branded news card drawn in code; ai = AI illustration. */
+export const IMAGE_ASSET_KINDS = ['licensed', 'ai', 'source', 'card'] as const;
 export const IMAGE_ASSET_STATUSES = ['success', 'failed', 'skipped'] as const;
 export const LICENSED_IMAGE_PROVIDERS = ['wikimedia', 'pexels', 'pixabay'] as const;
 export const AI_IMAGE_PROVIDERS = ['openrouter', 'openai'] as const;

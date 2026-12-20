@@ -274,7 +274,29 @@ async function main() {
     return a?.ai?.imageJob?.status && a?.ai?.autoPublish ? a : null;
   }, 60_000);
   check('pipeline ran the image step for the new draft, then the publishing evaluation', art && art.ai.imageJob && art.ai.autoPublish, art?.ai);
-  check('no relevant licensed photo for this story → image left pending, draft unaffected', art && art.ai.imageJob.status === 'pending' && !art.featuredImage?.url && art.status === 'draft', art && { job: art.ai.imageJob, img: art.featuredImage, status: art.status });
+  check('no relevant licensed photo → KHAREELAAL news card (fallback) with credit and licence, draft unaffected', art && art.ai.imageJob.status === 'done' && art.ai.imageJob.kind === 'card' && art.featuredImage?.url && art.featuredImage.width === 1200 && art.featuredImage.height === 630 && /news card/i.test(art.featuredImage.credit) && art.featuredImage.license === 'own' && art.status === 'draft', art && { job: art.ai.imageJob, img: art.featuredImage, status: art.status });
+
+  /* ---------------- step 1: the source's own image (public-domain feed) ---------------- */
+  console.log('\nSource image (reusable public-domain feed)');
+  const nasa = await admin.call('POST', `${NA}/sources`, { body: { name: `Stub NASA ${u}`, type: 'rss', feedUrl: `${STUB}/feeds/nasa-images.xml?u=${u}`, rightsMode: 'official_public', trustLevel: 'official', language: 'en', enabled: false } });
+  await db.collection('newssources').updateOne({ _id: new ObjectId(nasa.json?.data?._id) }, { $set: { imagesReusable: true, imageLicense: 'public_domain', imageCredit: 'NASA (public domain)' } });
+  await admin.call('POST', `${NA}/sources/${nasa.json?.data?._id}/fetch`);
+  const nasaItem = await waitFor(async () => (await db.collection('newsitems').findOne({ source: new ObjectId(nasa.json.data._id) })) || null, 15_000);
+  check('feed image stored for a reusable source', nasaItem?.imageUrl?.endsWith('/img/nasa-big.jpg'), nasaItem?.imageUrl);
+  await admin.call('POST', `${NA}/items/${nasaItem?._id}/generate`, { body: {} });
+  const nasaArt = await waitFor(async () => {
+    const it = await db.collection('newsitems').findOne({ _id: nasaItem._id });
+    if (!it?.article) return null;
+    const a = await db.collection('articles').findOne({ _id: it.article });
+    return a?.ai?.imageJob?.status && a?.ai?.autoPublish ? a : null;
+  }, 60_000);
+  check('step 1: the source image is used first, with credit and public-domain licence', nasaArt?.ai?.imageJob?.kind === 'source' && nasaArt.featuredImage?.credit === 'NASA (public domain)' && nasaArt.featuredImage.license === 'public_domain', nasaArt && { job: nasaArt.ai.imageJob, img: nasaArt.featuredImage });
+  const srcAsset = await db.collection('imageassets').findOne({ article: nasaArt?._id, kind: 'source', status: 'success' });
+  check('image asset records source page, licence and credit', srcAsset && srcAsset.sourcePage && srcAsset.license === 'public_domain' && srcAsset.attributionText === 'NASA (public domain)', srcAsset);
+  const other = await admin.call('POST', `${NA}/sources`, { body: { name: `Stub feed not reusable ${u}`, type: 'rss', feedUrl: `${STUB}/feeds/nasa-images.xml?nr=${u}`, rightsMode: 'official_public', trustLevel: 'official', language: 'en', enabled: false } });
+  await admin.call('POST', `${NA}/sources/${other.json?.data?._id}/fetch`);
+  const otherItem = await waitFor(async () => (await db.collection('newsitems').findOne({ source: new ObjectId(other.json.data._id) })) || null, 15_000);
+  check('a source NOT marked reusable never stores the publisher image', otherItem && !otherItem.imageUrl, otherItem?.imageUrl);
   check('generator search keywords stored for the editor/next attempt', art && typeof art.ai.imageSuggestion?.searchTerms === 'string', art?.ai?.imageSuggestion);
   await admin.call('PUT', `${NA}/settings`, { body: { imagesEnabled: false, aiImagesEnabled: false } });
 

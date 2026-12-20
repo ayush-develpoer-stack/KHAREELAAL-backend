@@ -2,7 +2,10 @@ import { extractNumbers } from './dedupe';
 import { SENSITIVITY_KEYWORDS } from './sensitivity';
 
 /**
- * Full auto-publish policy: the ONLY reasons an AI draft is held for an editor (hard-blocks).
+ * Full auto-publish policy (owner decision 2026-12-20): ONLY (a), (b), (d) and (f) hold a draft. (c) viral claims,
+ * (e) election speculation and (g) health advice are REWRITTEN instead: the sentences that carry them are removed
+ * (riskySentences / autoPublish.ts) and the rest is checked again. A headline or summary with such wording cannot be
+ * rewritten automatically and is held. The original rule descriptions:
  *
  *   (a) allegation against a person/organisation, unless an official source (police, court, government)
  *       carried it and every claim matches that source's text
@@ -232,9 +235,53 @@ export function checkHealthAdvice(input: HardBlockInput): PolicyCheck {
   return { key: 'hb_health_advice', label, passed: false, detail: `Medicine, dosage or treatment advice: ${short([...medicine, ...advice])}.` };
 }
 
-/** Hard-blocks a, b, c, d, e and g (f is added by autoPublish.ts). */
+/** Hard-blocks a, b and d (f is added by autoPublish.ts; c, e and g are rewritten, see riskySentence). */
 export function evaluateHardBlocks(input: HardBlockInput): PolicyCheck[] {
-  return [checkAllegations(input), checkCommunalTension(input), checkViralClaim(input), checkFactCheck(input), checkElectionSpeculation(input), checkHealthAdvice(input)];
+  return [checkAllegations(input), checkCommunalTension(input), checkFactCheck(input)];
+}
+
+/* ---------------- (c) / (e) / (g): rewrite instead of hold ---------------- */
+export interface RiskContext {
+  sources: SourceInfo[];
+  aiSensitivity: string[];
+  /** Whole article text (Hindi + English), to know whether it is an election / health story at all. */
+  fullText: string;
+}
+
+/**
+ * The risky wording in one sentence: (c) viral-claim wording without an official source, (e) speculation in an
+ * election story, (g) home remedy / medicine or dosage / treatment advice (an official health announcement may
+ * name a medicine). Empty = the sentence is fine.
+ */
+export function riskySentence(sentence: string, ctx: RiskContext): { rule: 'c' | 'e' | 'g'; terms: string[] }[] {
+  const out: { rule: 'c' | 'e' | 'g'; terms: string[] }[] = [];
+  const official = allOfficial(ctx.sources);
+  const viral = findTerms(sentence, SENSITIVITY_KEYWORDS.viral_claim);
+  if (viral.length && !official) out.push({ rule: 'c', terms: viral });
+  const electionStory = ctx.aiSensitivity.includes('elections') || findTerms(ctx.fullText, SENSITIVITY_KEYWORDS.elections).length > 0;
+  if (electionStory) {
+    const spec = [...findTerms(sentence, SPECULATION), ...findTerms(sentence, SPECULATION_WHOLE_WORD, { hiWholeWord: true })];
+    if (spec.length) out.push({ rule: 'e', terms: spec });
+  }
+  const remedy = findTerms(sentence, HOME_REMEDY);
+  const medicine = findTerms(sentence, MEDICINE_OR_DOSE);
+  const healthContext = ctx.aiSensitivity.includes('health') || findTerms(ctx.fullText, SENSITIVITY_KEYWORDS.health).length > 0;
+  const advice = healthContext ? findTerms(sentence, TREATMENT_ADVICE) : [];
+  const officialAnnouncement = official && findTerms(ctx.fullText, HEALTH_ANNOUNCEMENT).length > 0;
+  const health = [...remedy, ...advice, ...(officialAnnouncement ? [] : medicine)];
+  if (health.length) out.push({ rule: 'g', terms: health });
+  return out;
+}
+
+export const RISK_LABEL: Record<'c' | 'e' | 'g', string> = {
+  c: 'unverified viral claim',
+  e: 'election speculation',
+  g: 'health advice (medicine, dosage, treatment or home remedy)',
+};
+
+/** Splits text into sentences (Hindi danda, ".", "?", "!"), keeping the end mark. */
+export function splitSentences(text: string): string[] {
+  return (text || '').split(/(?<=[।!?.])\s+/).map((x) => x.trim()).filter(Boolean);
 }
 
 /* ---------------- quality gate: numbers in headline and summary ---------------- */
@@ -243,9 +290,8 @@ export function evaluateHardBlocks(input: HardBlockInput): PolicyCheck[] {
  * A date that is a source's publication date ("15 सितंबर 2026") counts as found (see publicationDateNumbers).
  */
 export function unmatchedNumbers(headlineAndSummary: string, sourceTexts: string[], publishedDates: (Date | string | null | undefined)[] = []): string[] {
-  const available = new Set(sourceTexts.flatMap((t) => extractNumbers(t)));
   const dates = publicationDateNumbers(headlineAndSummary, publishedDates);
-  return extractNumbers(headlineAndSummary).filter((n) => !available.has(n) && !dates.has(n));
+  return missingNumbersIn(headlineAndSummary, sourceTexts.join('\n')).filter((n) => !dates.has(n));
 }
 
 /* ---------------- pre-check before spending an AI call ---------------- */
@@ -256,6 +302,8 @@ export function unmatchedNumbers(headlineAndSummary: string, sourceTexts: string
  * Editors can still ask for a draft of a skipped story ("Generate").
  */
 export function precheckSourceRisk(sources: SourceInfo[]): string[] {
+  // Only the hard-blocks that remain: (a) allegations without an official source and (b) communal tension.
+  // (c), (e) and (g) are rewritten after drafting, so those stories are worth an AI call.
   const text = sources.map((s) => `${s.title}\n${s.description || ''}`).join('\n');
   const official = allOfficial(sources);
   const reasons: string[] = [];
@@ -266,16 +314,47 @@ export function precheckSourceRisk(sources: SourceInfo[]): string[] {
   else if (religion.length && tension.length) reasons.push(`(b) religious context (${short(religion)}) with tension (${short(tension)})`);
   const allegation = findTerms(text, SENSITIVITY_KEYWORDS.allegations);
   if (allegation.length && !official) reasons.push(`(a) allegation wording without an official source: ${short(allegation)}`);
-  const viral = findTerms(text, SENSITIVITY_KEYWORDS.viral_claim);
-  if (viral.length && !official) reasons.push(`(c) viral-claim wording without an official source: ${short(viral)}`);
-  const election = findTerms(text, SENSITIVITY_KEYWORDS.elections);
-  const spec = [...findTerms(text, SPECULATION), ...findTerms(text, SPECULATION_WHOLE_WORD, { hiWholeWord: true })];
-  if (election.length && (spec.length || !official)) reasons.push(`(e) election story ${spec.length ? `with speculation (${short(spec)})` : `(${short(election)}) without an official source`}`);
-  const remedy = findTerms(text, HOME_REMEDY);
-  const medicine = findTerms(text, MEDICINE_OR_DOSE);
-  if (remedy.length) reasons.push(`(g) home remedy: ${short(remedy)}`);
-  else if (medicine.length && !(official && findTerms(text, HEALTH_ANNOUNCEMENT).length)) reasons.push(`(g) medicine or dosage: ${short(medicine)}`);
   return reasons;
+}
+
+/* ---------------- number formats: 1.5 लाख = 150000, 250 crore = 2500000000 ---------------- */
+const MULTIPLIERS: [RegExp, number][] = [
+  [/^(हजार|हज़ार|thousand)$/i, 1e3],
+  [/^(लाख|lakh|lakhs|lac)$/i, 1e5],
+  [/^(million|mn)$/i, 1e6],
+  [/^(करोड़|करोड|crore|crores|cr)$/i, 1e7],
+  [/^(अरब|billion|bn)$/i, 1e9],
+];
+const NUM_WITH_UNIT = /(\d[\d,]*(?:\.\d+)?)(?:\s*(हजार|हज़ार|thousand|लाख|lakhs?|lac|million|mn|करोड़|करोड|crores?|cr|अरब|billion|bn)(?![\p{L}\p{M}]))?/giu;
+
+/** Every number of a text with its plain value ("1.5 लाख" → 1.5 and 150000), Devanagari digits included. */
+export function numberMentions(text: string): { raw: string; values: number[] }[] {
+  const latin = (text || '').replace(/[०-९]/g, (d) => String(d.charCodeAt(0) - 0x966));
+  const out: { raw: string; values: number[] }[] = [];
+  for (const m of latin.matchAll(NUM_WITH_UNIT)) {
+    const raw = m[1].replace(/,/g, '');
+    const n = Number(raw);
+    if (!Number.isFinite(n)) continue;
+    const mult = m[2] ? MULTIPLIERS.find(([re]) => re.test(m[2]))?.[1] || 1 : 1;
+    out.push({ raw, values: [...new Set([n, n * mult].map((v) => Math.round(v * 1000) / 1000))] });
+  }
+  return out;
+}
+
+/**
+ * Numbers of `claim` not found in `basis`, comparing both the written digits and the value with its unit, so
+ * "1.5 लाख" matches "150,000" and "250 करोड़" matches "Rs 250 crore". Same token rules as extractNumbers.
+ */
+export function missingNumbersIn(claim: string, basis: string): string[] {
+  const basisRaw = new Set(extractNumbers(basis));
+  const basisValues = new Set(numberMentions(basis).flatMap((x) => x.values));
+  const wanted = new Set(extractNumbers(claim));
+  const missing: string[] = [];
+  for (const m of numberMentions(claim)) {
+    if (!wanted.has(m.raw) || basisRaw.has(m.raw) || m.values.some((v) => basisValues.has(v))) continue;
+    if (!missing.includes(m.raw)) missing.push(m.raw);
+  }
+  return missing;
 }
 
 /* ---------------- publication dates ---------------- */

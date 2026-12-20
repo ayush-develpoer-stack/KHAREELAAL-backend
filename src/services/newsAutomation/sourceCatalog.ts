@@ -41,9 +41,11 @@ export interface CatalogEntry {
   /** Switch on automatically once the server-side test passes. False: added switched off for the record. */
   autoEnable: boolean;
   note?: string;
+  /** The publisher's own images may be used as featured images (with this credit). */
+  images?: { license: 'public_domain' | 'government'; credit: string };
 }
 
-export const CATALOG_VERSION = '2026-12-19.2';
+export const CATALOG_VERSION = '2026-12-20.1';
 
 export const SOURCE_CATALOG: CatalogEntry[] = [
   /* ---- Official, reuse permitted with acknowledgement ---- */
@@ -66,6 +68,7 @@ export const SOURCE_CATALOG: CatalogEntry[] = [
       'Material featured on this website may be reproduced free of charge. However, the material has to be reproduced accurately and not to be used in a derogatory manner or in a misleading context. Wherever the material is being published or issued to others, the source must be prominently acknowledged.',
     autoEnable: true,
     note: 'Mostly campaigns, contests and scheme announcements; several titles are in English.',
+    images: { license: 'government', credit: 'MyGov, भारत सरकार' },
   },
   {
     key: 'mygov-en',
@@ -104,6 +107,54 @@ export const SOURCE_CATALOG: CatalogEntry[] = [
     termsQuote: 'NASA content ... generally are not subject to copyright in the United States. (US Government work. Do not use the NASA insignia/logo or imply NASA endorsement.)',
     autoEnable: true,
     note: 'Science & space. Never use the NASA logo; never imply endorsement.',
+    images: { license: 'public_domain', credit: 'NASA (public domain)' },
+  },
+  ...(
+    [
+      ['nasa-iotd', 'NASA — Image of the Day', 'https://www.nasa.gov/feeds/iotd-feed/', 'https://www.nasa.gov/image-of-the-day/', ['international', 'technology'], 'Daily NASA photo with a short caption; every item carries its image.'],
+      ['nasa-science', 'NASA Science', 'https://science.nasa.gov/feed/', 'https://science.nasa.gov/', ['international', 'technology'], 'Science mission news; most items include NASA imagery.'],
+      ['nasa-earth-observatory', 'NASA Earth Observatory', 'https://earthobservatory.nasa.gov/feeds/earth-observatory.rss', 'https://earthobservatory.nasa.gov/', ['international', 'technology'], 'Satellite views of weather, climate and disasters; items include satellite images.'],
+    ] as const
+  ).map(
+    ([key, name, feedUrl, homepageUrl, topics, note]): CatalogEntry => ({
+      key,
+      name,
+      feedUrl,
+      homepageUrl,
+      type: 'rss',
+      language: 'en',
+      topics: [...topics],
+      scope: 'international',
+      region: '',
+      priority: 3,
+      trustLevel: 'official',
+      rightsMode: 'official_public',
+      attributionName: 'NASA',
+      termsUrl: 'https://www.nasa.gov/nasa-brand-center/images-and-media/',
+      termsQuote: 'NASA content (images, audio, video, and media files used for educational or informational purposes) generally are not subject to copyright in the United States. Do not use the NASA insignia/logo or imply NASA endorsement. Third-party material credited to others (e.g. ESA) is not reused.',
+      autoEnable: true,
+      note: `${note} Tested 2026-12-20 (HTTP 200, valid RSS).`,
+      images: { license: 'public_domain', credit: 'NASA (public domain)' },
+    }),
+  ),
+  {
+    key: 'usgs-significant-quakes',
+    name: 'USGS — Significant Earthquakes (week)',
+    feedUrl: 'https://earthquake.usgs.gov/earthquakes/feed/v1.0/summary/significant_week.atom',
+    homepageUrl: 'https://earthquake.usgs.gov/earthquakes/',
+    type: 'atom',
+    language: 'en',
+    topics: ['international'],
+    scope: 'international',
+    region: '',
+    priority: 3,
+    trustLevel: 'official',
+    rightsMode: 'official_public',
+    attributionName: 'U.S. Geological Survey (USGS)',
+    termsUrl: 'https://www.usgs.gov/information-policies-and-instructions/copyrights-and-credits',
+    termsQuote: 'Most U.S. Geological Survey (USGS) information resides in the public domain and may be used without restriction. Credit the USGS as the source.',
+    autoEnable: true,
+    note: 'Magnitude, place and time of significant earthquakes worldwide. Tested 2026-12-20 (HTTP 200, valid Atom). Feed images are icons, so no source image is used.',
   },
   /* ---- Licensed (Creative Commons) ---- */
   {
@@ -287,6 +338,13 @@ export async function syncCatalog(opts: { keys?: string[]; actorId?: string } = 
     const base = { key: e.key, name: e.name, feedUrl: e.feedUrl, rightsMode: e.rightsMode };
     try {
       const byKey = await NewsSourceModel.findOne({ catalogKey: e.key }).select('enabled').lean();
+      if (byKey && e.images) {
+        // Additive only: records that never had image-reuse settings get the catalog's (an admin's choice is kept).
+        await NewsSourceModel.updateOne(
+          { _id: byKey._id, autoManaged: true, $or: [{ imagesReusable: { $exists: false } }, { imagesReusable: false, imageCredit: { $in: ['', null] } }] },
+          { $set: { imagesReusable: true, imageLicense: e.images.license, imageCredit: e.images.credit } },
+        );
+      }
       if (byKey) {
         rows.push({ ...base, action: 'exists', enabled: Boolean(byKey.enabled) });
         continue;
@@ -317,6 +375,7 @@ export async function syncCatalog(opts: { keys?: string[]; actorId?: string } = 
         rightsNotes: rightsNotes(e),
         licenseReference: e.licenseReference || '',
         attributionName: e.attributionName,
+        ...(e.images ? { imagesReusable: true, imageLicense: e.images.license, imageCredit: e.images.credit } : {}),
         enabled: enable,
         catalogKey: e.key,
         autoManaged: e.autoEnable && e.rightsMode !== 'permission_pending',
