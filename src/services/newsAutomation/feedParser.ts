@@ -164,7 +164,9 @@ export function parseFeedXml(input: string): { title: string; format: FeedFormat
   const xml = input
     .replace(/^\uFEFF/, '')
     .trimStart()
-    .replace(/&(?!(?:[A-Za-z][A-Za-z0-9]*|#\d+|#x[0-9A-Fa-f]+);)/g, '&amp;');
+    .replace(/&(?!(?:[A-Za-z][A-Za-z0-9]*|#\d+|#x[0-9A-Fa-f]+);)/g, '&amp;')
+    // Some feeds (science.nasa.gov) glue namespace declarations together: ..."xmlns:media="... → add the space.
+    .replace(/^([\s\S]{0,4000}?<(?:rss|feed|rdf:RDF)\b[^>]*)/, (head) => head.replace(/"(xmlns:[A-Za-z]+=)/g, '" $1'));
   if (!xml.trim()) throw new FeedParseError('The source returned an empty response (no feed content)', 'EMPTY_RESPONSE');
   if (looksLikeHtml(xml)) throw new FeedParseError('The source returned a web page (HTML) instead of an RSS/Atom feed (not a recognised feed format)', 'NOT_A_FEED');
   // No DTDs: blocks entity-expansion ("billion laughs") and external entity tricks outright.

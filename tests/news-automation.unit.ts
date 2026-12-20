@@ -665,6 +665,11 @@ async function main() {
     check('news card: Hindi headline is drawn (white text pixels in the headline area)', whiteish, stats.channels.map((c) => c.max));
     const plain = await sharpLib(await sharpLib(await card.renderNewsCard({ headline: 'क', category: '' })).extract({ left: 60, top: 400, width: 1080, height: 100 }).png().toBuffer()).stats();
     check('news card: a 1-letter headline leaves the lower area empty (text placement is real)', plain.channels.slice(0, 3).every((c) => c.max < 200), plain.channels.map((c) => c.max));
+    const { parseFeedXml, feedImageUrl } = await import('../src/services/newsAutomation/feedParser');
+    const glued = '<?xml version="1.0"?><rss version="2.0" xmlns:dc="http://purl.org/dc/elements/1.1/"xmlns:media="http://search.yahoo.com/mrss/"><channel><title>T</title><item><title>A</title><link>https://x.org/a</link><enclosure url="https://x.org/a.jpg" type="image/jpeg"/></item></channel></rss>';
+    const gp = parseFeedXml(glued);
+    check('feed parser: glued xmlns attributes (NASA Science) are tolerated', gp.items.length === 1 && gp.items[0].imageUrl === 'https://x.org/a.jpg');
+    check('feed image: <img> in the description is found', feedImageUrl({ description: '<p><img src="https://x.org/b.jpg?w=1&amp;h=2"/></p>' }) === 'https://x.org/b.jpg?w=1&h=2');
     check('news card: headline tidied (no placeholders, ≤160 chars)', !card.cardHeadline('शीर्षक [पुष्टि करें: नाम]').includes('[') && card.cardHeadline('क '.repeat(200)).length <= 161);
   }
 
