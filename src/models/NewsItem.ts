@@ -81,6 +81,11 @@ const newsItemSchema = new Schema(
     lockedBy: { type: String },
     lockedAt: { type: Date },
     generatedAt: { type: Date },
+    /** Not drafted automatically: the source text already hits a hard-block (pre-check, saves an AI call). Editors may still generate it. */
+    autoSkip: {
+      type: new Schema({ at: { type: Date }, reasons: { type: [String], default: [] } }, { _id: false }),
+      default: undefined,
+    },
     requestedBy: { type: Schema.Types.ObjectId, ref: 'User' },
     reviewedBy: { type: Schema.Types.ObjectId, ref: 'User' },
   },

@@ -1,13 +1,15 @@
 import { Types } from 'mongoose';
 import { ArticleModel, AutomationCounterModel, GENERATION_RIGHTS, NewsItemModel, NewsSourceModel } from '../../models';
 import { logger } from '../../utils/logger';
-import { docToPlainText, type RichDoc } from '../../utils/richText';
+import { docToPlainText, readingTimeMinutes, type RichDoc, type RichNode } from '../../utils/richText';
 import { notifyPermission } from '../notification.service';
 import { recordHistory } from '../publish.service';
 import { revalidateArticle } from '../revalidate.service';
 import { onArticlePublished } from '../social/social.service';
 import { normalizeTitle, titleSimilarity } from './dedupe';
-import { evaluateHardBlocks, unmatchedNumbers } from './hardBlocks';
+import { checkClaims, type MaterialSource } from './factCheck';
+import { countMarkers, evaluateHardBlocks, markerCleanupPlan, MARKER, unmatchedNumbers } from './hardBlocks';
+import { activeCategories } from './topics';
 import { routinePublicNoticeExemption } from './sensitivity';
 import { getAutomationSettings, istDay, type AutomationSettingsDoc } from './settings';
 
@@ -110,6 +112,61 @@ export async function routineNoticeExemptionForCluster(
   });
 }
 
+/**
+ * Removes [VERIFY] placeholders from a rich-text document (text nodes only). Returns the new document and
+ * how many placeholders were removed; a placeholder split across formatting nodes is not touched.
+ */
+export function stripMarkersInDoc(doc: RichDoc | null | undefined): { doc: RichDoc | null; removed: number } {
+  if (!doc) return { doc: null, removed: 0 };
+  let removed = 0;
+  const all = new RegExp(`[ \\t]*${MARKER.source}`, 'gi');
+  const walk = (node: RichNode): RichNode => {
+    const next: RichNode = { ...node };
+    if (typeof node.text === 'string') {
+      const n = (node.text.match(all) || []).length;
+      if (n) {
+        removed += n;
+        next.text = node.text.replace(all, '').replace(/[ \t]+([।.,;:!?])/g, '$1');
+      }
+    }
+    if (node.content) next.content = node.content.map(walk).filter((c) => !(c.type === 'text' && !c.text));
+    return next;
+  };
+  return { doc: walk(doc as unknown as RichNode) as unknown as RichDoc, removed };
+}
+
+/**
+ * Re-runs the automated claim check (no AI call) with the current rules, e.g. publication dates, using the
+ * claims the AI listed at draft time and the story's sources.
+ */
+async function recheckClaims(
+  stored: { text?: string; type?: string; sources?: string[]; check?: string }[],
+  members: { sourceName: string; rightsMode: string; title: string; description?: string | null; sourcePublishedAt?: Date | null }[],
+  editorNotes: string,
+  sourcesConflict: boolean,
+) {
+  if (!stored.length) return stored;
+  const ordered = [...members.filter((m) => (GENERATION_RIGHTS as string[]).includes(m.rightsMode)), ...members.filter((m) => m.rightsMode === 'metadata_only')];
+  const material: MaterialSource[] = ordered.map((m) => {
+    const usable = (GENERATION_RIGHTS as string[]).includes(m.rightsMode);
+    return { name: m.sourceName, usable, text: `${m.title}\n${usable ? m.description || '' : ''}`, publishedAt: m.sourcePublishedAt || null };
+  });
+  const result = checkClaims({
+    claims: stored.map((c) => ({
+      text: c.text || '',
+      type: c.type || '',
+      sources: material.map((m, i) => ((c.sources || []).includes(m.name) ? i + 1 : 0)).filter(Boolean),
+    })),
+    material,
+    editorNotes,
+    categories: await activeCategories(),
+    sourcesConflict,
+    sufficientInformation: true,
+    sensitivity: [],
+  });
+  return result.claims;
+}
+
 /** Evaluation of every rule (no side effects). Exported for tests and for the re-check action. */
 export async function evaluateArticle(articleId: string, settings: AutomationSettingsDoc) {
   const article = await ArticleModel.findById(articleId).select('+contentText +en.contentText').lean();
@@ -117,13 +174,35 @@ export async function evaluateArticle(articleId: string, settings: AutomationSet
   const item = await NewsItemModel.findById(article.ai.newsItem).lean();
   const members = item ? await NewsItemModel.find({ cluster: item.cluster || item._id }).lean() : [];
 
-  const hiBody = docToPlainText(article.content as RichDoc);
+  // Lone [VERIFY] placeholders for a missing side detail are removed instead of holding the draft (see
+  // markerCleanupPlan); the cleaned text is what is checked and, if everything passes, what is published.
+  const en = (article.en || {}) as { title?: string; subtitle?: string; excerpt?: string; content?: unknown };
+  const rawHiBody = docToPlainText(article.content as RichDoc);
+  const rawEnBody = en.content ? docToPlainText(en.content as RichDoc) : '';
+  const sufficientInformation = item?.status !== 'needs_research';
+  const cleanup = markerCleanupPlan({
+    hiHead: [article.title, article.subtitle, article.excerpt].join('\n'),
+    hiBody: rawHiBody,
+    enHead: [en.title, en.subtitle, en.excerpt].join('\n'),
+    enBody: rawEnBody,
+    sufficientInformation,
+  });
+  let cleaned: { content: RichDoc | null; enContent: RichDoc | null; removed: number } | null = null;
+  if (cleanup.allowed) {
+    const hi = stripMarkersInDoc(article.content as RichDoc);
+    const enDoc = stripMarkersInDoc(en.content as RichDoc);
+    // Every placeholder must have been inside one text node, else the draft keeps it (and is held).
+    if (hi.removed + enDoc.removed === cleanup.removed && !countMarkers(docToPlainText(hi.doc)) && !countMarkers(docToPlainText(enDoc.doc))) {
+      cleaned = { content: hi.doc, enContent: en.content ? enDoc.doc : null, removed: cleanup.removed };
+    }
+  }
+  const hiBody = cleaned ? docToPlainText(cleaned.content) : rawHiBody;
   const hiText = [article.title, article.subtitle, article.excerpt, hiBody].join('\n');
-  const en = (article.en || {}) as { title?: string; excerpt?: string; content?: unknown };
-  const enBody = en.content ? docToPlainText(en.content as RichDoc) : '';
+  const enBody = cleaned && cleaned.enContent ? docToPlainText(cleaned.enContent) : rawEnBody;
   const enText = [en.title, en.excerpt, enBody].join('\n');
-  const claims = (article.ai.claims || []) as { text?: string; type?: string; check?: string }[];
   const usable = members.filter((m) => (GENERATION_RIGHTS as string[]).includes(m.rightsMode));
+  const storedClaims = (article.ai.claims || []) as { text?: string; type?: string; sources?: string[]; check?: string }[];
+  const claims = await recheckClaims(storedClaims, members, (item?.editorNotes || '').trim(), item?.verification?.status === 'conflicting');
   const checks: AutoPublishCheck[] = [];
 
   /* ---- hard-blocks a–e, g ---- */
@@ -135,7 +214,8 @@ export async function evaluateArticle(articleId: string, settings: AutomationSet
     sources: usable.map((m) => ({ trustLevel: m.trustLevel, rightsMode: m.rightsMode, title: m.title, description: m.description || '' })),
     verificationStatus: article.ai.verificationStatus || undefined,
     conflicts: ((item?.verification?.conflicts || []) as string[]).length + (article.ai.sourceCoverage === 'conflicting' ? 1 : 0),
-    sufficientInformation: item?.status !== 'needs_research',
+    sufficientInformation,
+    removedMarkers: cleaned?.removed || 0,
   });
   for (const p of policy) checks.push(check('policy', p.key, p.label, p.passed, p.detail));
 
@@ -166,7 +246,7 @@ export async function evaluateArticle(articleId: string, settings: AutomationSet
   const refs = ((article.sourceReferences || []) as { title?: string; url?: string }[]).filter((r) => r.url && usableUrls.has(r.url));
   checks.push(check('quality', 'source_link', 'Rights-cleared source link', refs.length >= 1, refs.length ? `${refs.length} rights-cleared source link(s) in the article.` : 'The article links no rights-cleared (official or licensed) source.'));
 
-  const missingNumbers = unmatchedNumbers(`${article.title}\n${article.excerpt || ''}`, usable.map((m) => `${m.title}\n${m.description || ''}`));
+  const missingNumbers = unmatchedNumbers(`${article.title}\n${article.excerpt || ''}`, usable.map((m) => `${m.title}\n${m.description || ''}`), usable.map((m) => m.sourcePublishedAt));
   checks.push(check('quality', 'numbers_match', 'Headline and summary match the source', missingNumbers.length === 0, missingNumbers.length ? `Number(s) not in the source text: ${missingNumbers.slice(0, 5).join(', ')}.` : 'Every number in the headline and summary appears in the source text.'));
 
   const hiWords = words(hiBody).length;
@@ -197,7 +277,7 @@ export async function evaluateArticle(articleId: string, settings: AutomationSet
     ),
   );
 
-  return { article, checks };
+  return { article, checks, claims, cleaned };
 }
 
 export function verdictOf(checks: AutoPublishCheck[]): 'eligible' | 'held' | 'quality_rejected' {
@@ -261,7 +341,7 @@ export async function runAutoPublish(articleId: string, opts: RunOptions = {}): 
     const settings = await getAutomationSettings();
     const evaluated = await evaluateArticle(articleId, settings);
     if (!evaluated) return null;
-    const { article, checks } = evaluated;
+    const { article, checks, claims, cleaned } = evaluated;
     if (article.status !== 'draft') return null;
 
     let { decision, reasons } = decisionFor(checks, settings);
@@ -283,7 +363,13 @@ export async function runAutoPublish(articleId: string, opts: RunOptions = {}): 
     const result: AutoPublishResult = { articleId: String(article._id), title: article.title, decision, reasons: record.reasons, checks: plainChecks };
 
     if (decision === 'published') {
-      const set: Record<string, unknown> = { status: 'published', publishedAt: now, 'ai.autoPublish': { ...record, publishedAt: now } };
+      const set: Record<string, unknown> = { status: 'published', publishedAt: now, 'ai.autoPublish': { ...record, publishedAt: now }, 'ai.claims': claims };
+      if (cleaned) {
+        // The published text is the checked text: lone [VERIFY] placeholders removed.
+        const text = docToPlainText(cleaned.content);
+        Object.assign(set, { content: cleaned.content, contentText: text, readingTime: readingTimeMinutes(text) });
+        if (cleaned.enContent) Object.assign(set, { 'en.content': cleaned.enContent, 'en.contentText': docToPlainText(cleaned.enContent) });
+      }
       if (settings.autoPublishEnglish && (article.en as { title?: string })?.title) set['en.status'] = 'reviewed';
       // Conditional: only a draft that nobody has touched meanwhile is published, exactly once.
       const updated = await ArticleModel.updateOne(
@@ -298,7 +384,10 @@ export async function runAutoPublish(articleId: string, opts: RunOptions = {}): 
         return { ...result, decision: 'held', reasons: heldReasons };
       }
       const note = mode === 'recheck' ? 'Published after re-check under new rules (no human review)' : 'Published automatically (no human review)';
-      await recordHistory(article._id, 'auto_publish_checked', AUTOMATION_ACTOR, { note: mode === 'recheck' ? 'Re-checked under the new rules: all checks passed' : 'All automatic publishing checks passed', meta: { ...summary, checks: record.checks } });
+      await recordHistory(article._id, 'auto_publish_checked', AUTOMATION_ACTOR, {
+        note: `${mode === 'recheck' ? 'Re-checked under the new rules: all checks passed' : 'All automatic publishing checks passed'}${cleaned ? `; ${cleaned.removed} lone [VERIFY] placeholder(s) for a missing side detail removed from the text` : ''}`,
+        meta: { ...summary, checks: record.checks, ...(cleaned ? { removedPlaceholders: cleaned.removed } : {}) },
+      });
       await recordHistory(article._id, 'auto_published', AUTOMATION_ACTOR, { from: 'draft', to: 'published', note: `${note}${set['en.status'] ? '; English version shown without human review' : ''}`, meta: summary });
       onArticlePublished(article._id);
       revalidateArticle(article._id, mode === 'recheck' ? 'published after re-check' : 'auto-published');
@@ -313,7 +402,7 @@ export async function runAutoPublish(articleId: string, opts: RunOptions = {}): 
       return result;
     }
 
-    await ArticleModel.updateOne({ _id: article._id }, { $set: { 'ai.autoPublish': record } });
+    await ArticleModel.updateOne({ _id: article._id }, { $set: { 'ai.autoPublish': record, 'ai.claims': claims } });
     await recordHistory(article._id, 'auto_publish_checked', AUTOMATION_ACTOR, {
       note:
         (mode === 'recheck' ? 'Re-checked under the new rules: ' : '') +

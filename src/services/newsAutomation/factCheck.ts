@@ -1,5 +1,6 @@
 import type { FactCheckStatus } from '../../models';
 import { extractNumbers } from './dedupe';
+import { publicationDateNumbers } from './hardBlocks';
 import { placesIn, type CategoryLite } from './topics';
 
 /**
@@ -27,6 +28,8 @@ export interface MaterialSource {
   /** May its text be used as the factual basis (licensed / official public)? */
   usable: boolean;
   text: string;
+  /** The source's publication time (shown to the AI as "Published:"); a claim may state that date. */
+  publishedAt?: Date | string | null;
 }
 
 export interface FactCheckInput {
@@ -52,6 +55,7 @@ export function checkClaims(input: FactCheckInput): FactCheckResult {
     const cited = [...new Set(c.sources)].filter((i) => i >= 1 && i <= input.material.length);
     const names = cited.map((i) => input.material[i - 1].name);
     const usableTexts = cited.filter((i) => input.material[i - 1].usable).map((i) => input.material[i - 1].text);
+    const usableDates = cited.filter((i) => input.material[i - 1].usable).map((i) => input.material[i - 1].publishedAt);
     if (input.editorNotes) usableTexts.push(input.editorNotes);
     if (!cited.length) {
       claims.push({ text: c.text, type: c.type, sources: [], check: 'unsupported', detail: 'No source cited for this claim.' });
@@ -63,7 +67,9 @@ export function checkClaims(input: FactCheckInput): FactCheckResult {
     }
     const basis = usableTexts.join('\n');
     const basisNumbers = new Set(extractNumbers(basis));
-    const missingNumbers = extractNumbers(c.text).filter((n) => !basisNumbers.has(n));
+    // A date written with a month name that equals a cited source's publication date is sourced too.
+    const dateNumbers = publicationDateNumbers(c.text, usableDates);
+    const missingNumbers = extractNumbers(c.text).filter((n) => !basisNumbers.has(n) && !dateNumbers.has(n));
     const basisPlaces = placesIn(basis, input.categories);
     const missingPlaces = [...placesIn(c.text, input.categories)].filter((p) => !basisPlaces.has(p));
     const problems: string[] = [];

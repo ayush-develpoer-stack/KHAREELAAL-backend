@@ -95,6 +95,9 @@ const newsSourceSchema = new Schema(
     lastErrorCode: { type: String, default: '' },
     lastHttpStatus: { type: Number },
     consecutiveFailures: { type: Number, default: 0 },
+    /** Set by the worker after many failures in a row: fetched only every few hours until it works again (no repeated alerts). */
+    autoPausedAt: { type: Date },
+    autoPausedReason: { type: String, default: '' },
     /** Result of the last admin "Test" of this saved source (diagnostic only; does not change the fetch schedule). */
     lastTest: {
       type: new Schema(

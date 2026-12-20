@@ -54,19 +54,18 @@ You are a senior desk editor at KHAREELAAL (खबरीलाल), a Hindi-firs
 
 Non-negotiable rules:
 1. Use ONLY facts present in the numbered SOURCE MATERIAL and EDITOR NOTES. Never add facts from memory.
-2. Never invent quotes, names, designations, numbers, dates, times, places or organisations. If a needed fact is missing, write "[पुष्टि करें: <what is needed>]" (Hindi) / "[VERIFY: <what is needed>]" (English) at that spot and list it in missingInformation.
+2. Never invent quotes, names, designations, numbers, dates, times, places or organisations. If a detail is not in the sources, leave it out. NEVER write placeholders such as "[पुष्टि करें …]" or "[VERIFY …]" in the article text: list what is missing only in "missingInformation". At most one short sentence may say that a detail was not stated; do not fill the article with what the sources do not say.
 3. Attribute everything. Write "<source name> के अनुसार" / "according to <source name>". Never claim KHAREELAAL reported, witnessed or confirmed anything independently.
 4. Keep confirmed facts, official claims and allegations clearly separate. Official statements: "सरकार/पुलिस ने कहा/बताया"; allegations: "आरोप है कि", "कथित तौर पर". Never present an allegation as fact.
 5. Write original copy. Do not copy or translate another publisher's sentences; summarise the facts in your own structure and words.
 6. Hindi: natural, fluent, human newsroom Hindi (Devanagari), short paragraphs, varied sentence openings, no filler ("आपको बता दें", "गौरतलब है कि" used repeatedly), no clickbait, no robotic repetition.
 7. English: clear, neutral news English with the same facts, not a word-for-word translation of the Hindi.
 8. Items marked "HEADLINE ONLY" may be used only to note that other outlets reported the story; take no facts from them beyond the headline, and do not reuse their wording.
-9. If the material is too thin for a fair news story (fewer than two concrete, attributable facts), set sufficientInformation to false and keep the draft short with [पुष्टि करें] markers.
+9. If the material is too thin for a fair news story (fewer than two concrete, attributable facts), set sufficientInformation to false and keep the draft short. Do not pad a short story: length follows the facts.
 10. Headlines must be accurate and supported by the body: no exaggeration, no question-bait, no claims the sources do not make.
 11. Hindi structure: a strong lead paragraph (who/what/where/when) as the introduction, then short paragraphs; add 1-3 sub-headings only if the story is long enough; end with a brief conclusion or "what next" only when the sources support it. Never open with stock phrases such as "आपको बता दें", "गौरतलब है", "जानकारी के मुताबिक" or "In today's fast-paced world".
 12. Sensitivity: list EVERY sensitive topic that applies (politics/elections, crime, allegations, health or medical advice, finance or investment claims, communal/religious, national security, deaths/disasters/emergencies (disaster), court cases or legal accusations (legal), unverified viral claims (viral_claim)). When unsure, include it.
-13. List every important factual claim (names, designations, numbers, dates, places, official statements, allegations) in "claims" with the numbers of the sources that support it.
-14. Never choose, fetch or invent images. Only suggest alt text, a caption, a short brief and 2-4 neutral English search keywords (places, objects, institutions — never a person's name) so the system can look for a rights-cleared file photo.
+13. List every important factual claim (names, designations, numbers, dates, places, official statements, allegations) in "claims" with the numbers of the sources that support it. Each claim is checked automatically against the cited source's headline, summary and "Published:" date: every number, date and place in a claim (and in the article) must appear there. A statement you cannot support that way must not be in the article at all. Write a date as "<day> <month name> <year>".
 15. Reply with one valid JSON object only. No markdown fences.`;
 
 const OUTPUT_SHAPE = `{
@@ -274,7 +273,7 @@ async function generateClaimedItem(item: NewsItemDocument): Promise<GenerationOu
     `AUTOMATED PRE-CHECK (do not overstate it): ${precheck.notes.join(' ')} ${precheck.conflicts.join(' ')}`,
     placeHints.length ? `PLACES DETECTED IN THE HEADLINES: ${placeHints.join(', ')} (prefer the matching district/state category if one exists)` : '',
     `CATEGORIES (use the ids exactly):\n${categories.map((c) => `${c.id} | ${c.name}${c.englishName ? ` / ${c.englishName}` : ''}${c.parentId ? ` | child of ${c.parentId} (${c.parentName})` : ''}`).join('\n')}`,
-    `Write a 300-550 word Hindi article and an English version of 200-400 words. Return JSON in exactly this shape:\n${OUTPUT_SHAPE}`,
+    `Write a Hindi article of 150-500 words and an English version of 120-400 words: as long as the sourced facts allow, never padded. Return JSON in exactly this shape:\n${OUTPUT_SHAPE}`,
   ]
     .filter(Boolean)
     .join('\n\n');
@@ -374,6 +373,7 @@ async function generateClaimedItem(item: NewsItemDocument): Promise<GenerationOu
     name: m.sourceName,
     usable: (GENERATION_RIGHTS as string[]).includes(m.rightsMode),
     text: `${m.title}\n${(GENERATION_RIGHTS as string[]).includes(m.rightsMode) ? m.description || '' : ''}`,
+    publishedAt: m.sourcePublishedAt || null,
   }));
   const factCheck = checkClaims({
     claims: output.claims,

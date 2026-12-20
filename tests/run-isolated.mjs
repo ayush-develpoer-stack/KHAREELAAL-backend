@@ -208,7 +208,8 @@ function feedRoute(req, res) {
       res.writeHead(200, { 'Content-Type': 'text/plain' });
       return res.end('User-agent: *\nDisallow: /private/\n'), true;
     case '/feeds/official.xml':
-      if (req.headers['if-none-match'] === '"v1"') return res.writeHead(304).end(), true;
+      // Like globalvoices.org: the empty 304 repeats "Content-Encoding: gzip" (was a READ_ERROR before the fix).
+      if (req.headers['if-none-match'] === '"v1"') return res.writeHead(304, { 'Content-Encoding': 'gzip', ETag: '"v1"' }).end(), true;
       res.writeHead(200, { 'Content-Type': 'application/rss+xml', ETag: '"v1"' });
       return res.end(rss([
         { t: 'मुख्यमंत्री ने भोपाल में 250 करोड़ की जल परियोजना का शिलान्यास किया', l: `${base}/news/water-project`, d: 'राज्य सरकार की विज्ञप्ति: 250 करोड़ की परियोजना।' },

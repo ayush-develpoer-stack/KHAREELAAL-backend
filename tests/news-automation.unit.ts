@@ -521,6 +521,83 @@ async function main() {
     check('monitor: automation paused/off → not reported', ps({ active: false }) === false);
   }
 
+  {
+    // Overnight 20 Dec 2026: false positives fixed, real blocks still held (cases from the production drafts).
+    console.log('\nFalse-positive fixes (overnight 2026-12-20 drafts)');
+    const hb = await import('../src/services/newsAutomation/hardBlocks');
+    const { checkClaims } = await import('../src/services/newsAutomation/factCheck');
+    const { stripMarkersInDoc } = await import('../src/services/newsAutomation/autoPublish');
+    const { needsResearchDecision } = await import('../src/services/newsAutomation/needsResearch');
+    const licensed = [{ trustLevel: 'high', rightsMode: 'licensed', title: 'Global Voices story', description: '' }];
+    const official = [{ trustLevel: 'official', rightsMode: 'official_public', title: 'NASA', description: '' }];
+    const ok = [{ text: 'a', type: 'confirmed', check: 'supported' }];
+    const base = (o: Partial<Parameters<typeof hb.evaluateHardBlocks>[0]> = {}) => ({ hiText: '', enText: '', claims: ok, aiSensitivity: [], sources: licensed, conflicts: 0, sufficientInformation: true, ...o });
+
+    // (b) "चर्चा" (discussion) is not "चर्च" (church): cockroach-protests analysis
+    const cockroach = 'ग्लोबल वॉयस के लेख में डिजिटल निगरानी पर चर्चा की गई है। लोकतांत्रिक स्वतंत्रता के लिए राज्य हिंसा से सुरक्षा जरूरी है और इस पर तनाव की बात कही गई।';
+    check('FIXED (b): "चर्चा" + "हिंसा"/"तनाव" is not communal', hb.checkCommunalTension(base({ hiText: cockroach, enText: 'protection from direct state violence' })).passed);
+    check('FIXED (b): "सिखाया" (taught) + "विवाद" is not communal', hb.checkCommunalTension(base({ hiText: 'शिक्षक ने बच्चों को गणित सिखाया, फीस पर विवाद' })).passed);
+    check('STILL HELD (b): चर्च + हिंसा', !hb.checkCommunalTension(base({ hiText: 'चर्च के बाहर हिंसा, इलाके में तनाव' })).passed);
+    check('STILL HELD (b): चर्चों में तोड़फोड़ (plural)', !hb.checkCommunalTension(base({ hiText: 'दो चर्चों में तोड़फोड़ के बाद तनाव' })).passed);
+    check('STILL HELD (b): मंदिर + पथराव', !hb.checkCommunalTension(base({ hiText: 'मंदिर के पास पथराव, कर्फ्यू' })).passed);
+    check('STILL HELD (b): explicit सांप्रदायिक', !hb.checkCommunalTension(base({ hiText: 'सांप्रदायिक तनाव के बाद इंटरनेट बंद' })).passed);
+
+    // (e) "बढ़ती" (rising) is not "बढ़त" (a lead in the count)
+    const pushIn = 'बांग्लादेश में 2024 के राजनीतिक बदलाव के बाद सीमा पर पुश-इन की घटनाएं बढ़ती गई हैं।';
+    const e1 = hb.checkElectionSpeculation(base({ hiText: pushIn, enText: 'How two elections reshaped the India–Bangladesh border' }));
+    check('FIXED (e): "बढ़ती" is not reported as speculation', !/बढ़त/.test(e1.detail), e1.detail);
+    check('STILL HELD (e): the push-in story is an election story without an official source', !e1.passed, e1.detail);
+    check('STILL HELD (e): "भाजपा को बढ़त" in a vote count', !hb.checkElectionSpeculation(base({ hiText: 'मतगणना में भाजपा को बढ़त', sources: official })).passed);
+    check('STILL HELD (e): exit poll', !hb.checkElectionSpeculation(base({ hiText: 'चुनाव के एग्जिट पोल में कांग्रेस आगे', sources: official })).passed);
+    check('not an election story: rising prices pass (e)', hb.checkElectionSpeculation(base({ hiText: 'सब्जियों के दाम बढ़ती मांग से ऊपर' })).passed);
+
+    // (d) publication dates count as sourced (ISS portrait: "18 दिसंबर 2026" = source published 18 Dec)
+    const nasa = { name: 'NASA', usable: true, text: 'Space Station Festivities\nNASA astronauts pose for a festive holiday portrait on Dec. 14, 2026.', publishedAt: '2026-12-18T17:10:13.000Z' };
+    const cc = (text: string, material = [nasa]) => checkClaims({ claims: [{ text, type: 'official_claim', sources: [1] }], material, editorNotes: '', categories: [], sourcesConflict: false, sufficientInformation: true, sensitivity: [] }).claims[0].check;
+    check('FIXED (d): "तस्वीर 18 दिसंबर 2026 को प्रकाशित" matches the publication date', cc('तस्वीर 18 दिसंबर 2026 को नासा की वेबसाइट पर प्रकाशित की गई।') === 'supported');
+    check('FIXED (d): English "Dec. 18, 2026" too', cc('NASA published the photo on Dec. 18, 2026.') === 'supported');
+    check('FIXED (d): IST date (21 Oct 23:56 UTC = 22 Oct IST)', cc('लेख 22 अक्टूबर 2026 को प्रकाशित हुआ', [{ ...nasa, text: 'Protest as a pillar of democracy', publishedAt: '2026-10-21T23:56:56Z' }]) === 'supported');
+    check('STILL HELD (d): a different date is not sourced', cc('तस्वीर 19 दिसंबर 2026 को प्रकाशित की गई।') === 'partial');
+    check('STILL HELD (d): a bare number equal to the day is not sourced', cc('18 अंतरिक्ष यात्री स्टेशन पर हैं') === 'partial');
+    check('STILL HELD (d): right day, wrong year', cc('तस्वीर 18 दिसंबर 2025 को ली गई') === 'partial');
+    check('existing (d): source numbers still match', cc('14 दिसंबर 2026 को उत्सव तस्वीर') === 'supported');
+    check('FIXED quality gate: publication date in the headline/summary counts', hb.unmatchedNumbers('ग्लोबल वॉयस ने 15 सितंबर 2026 को लेख प्रकाशित किया', ['What India’s protests reveal'], ['2026-09-15T08:33:09Z']).length === 0);
+    check('STILL REJECTED quality gate: a number not in the source', hb.unmatchedNumbers('15 सितंबर को 300 लोग जुटे', ['What India’s protests reveal'], ['2026-09-15T08:33:09Z']).join() === '300');
+
+    // (d) lone [VERIFY] placeholder for a side detail (Dragonfly launch year, Juang subscriber count)
+    const plan = (o: Partial<Parameters<typeof hb.markerCleanupPlan>[0]>) => hb.markerCleanupPlan({ hiHead: 'शीर्षक', hiBody: '', enHead: 'Headline', enBody: '', sufficientInformation: true, ...o });
+    const dragonHi = 'ड्रैगनफ्लाई को जुलाई में प्रक्षेपित किया जाना है [पुष्टि करें: प्रक्षेपण का वर्ष और तारीख]। नासा के अनुसार यह टाइटन जाएगा।';
+    const dragonEn = 'Dragonfly is scheduled to launch in July [VERIFY: launch year and date]. NASA said it will travel to Titan.';
+    check('FIXED (d): one placeholder per language in the body may be removed', plan({ hiBody: dragonHi, enBody: dragonEn }).allowed);
+    check('FIXED (d): removal leaves a clean sentence', hb.removeMarkers(dragonHi) === 'ड्रैगनफ्लाई को जुलाई में प्रक्षेपित किया जाना है। नासा के अनुसार यह टाइटन जाएगा।', hb.removeMarkers(dragonHi));
+    check('FIXED (d): cleaned text passes the fact check', hb.checkFactCheck(base({ hiText: hb.removeMarkers(dragonHi), enText: hb.removeMarkers(dragonEn), removedMarkers: 2 })).passed);
+    const doc = { type: 'doc' as const, content: [{ type: 'paragraph', content: [{ type: 'text', text: dragonHi }] }] };
+    const stripped = stripMarkersInDoc(doc);
+    check('FIXED (d): placeholder removed from the stored rich text', stripped.removed === 1 && !hb.MARKER.test(JSON.stringify(stripped.doc)));
+    check('STILL HELD (d): two placeholders in the Hindi body (Netflix / cockroach drafts)', !plan({ hiBody: 'क [पुष्टि करें: नाम] ख [पुष्टि करें: तारीख]' }).allowed);
+    check('STILL HELD (d): placeholder in the headline or summary', !plan({ hiHead: 'शीर्षक [पुष्टि करें: नाम]', hiBody: 'ठीक' }).allowed);
+    check('STILL HELD (d): AI said information is insufficient', !plan({ hiBody: 'क [पुष्टि करें: नाम]', sufficientInformation: false }).allowed);
+    check('STILL HELD (d): an uncleaned placeholder blocks', !hb.checkFactCheck(base({ hiText: dragonHi })).passed);
+
+    // Pre-check before spending an AI call
+    check('pre-check: election story from a non-official source is skipped', hb.precheckSourceRisk([{ ...licensed[0], title: 'How two elections reshaped the India–Bangladesh border' }]).some((r) => r.startsWith('(e)')));
+    check('pre-check: allegation wording from a non-official source is skipped', hb.precheckSourceRisk([{ ...licensed[0], title: 'Contractor accused of bribery in road project' }]).some((r) => r.startsWith('(a)')));
+    check('pre-check: communal riot is skipped', hb.precheckSourceRisk([{ ...licensed[0], title: 'Communal clash in town' }]).some((r) => r.startsWith('(b)')));
+    check('pre-check: home remedy is skipped', hb.precheckSourceRisk([{ ...licensed[0], title: 'सर्दी के घरेलू नुस्खे' }]).some((r) => r.startsWith('(g)')));
+    check('pre-check: viral claim from a non-official source is skipped', hb.precheckSourceRisk([{ ...licensed[0], title: 'Viral video claims flood in city' }]).some((r) => r.startsWith('(c)')));
+    check('pre-check: NASA science story is NOT skipped', hb.precheckSourceRisk([{ ...official[0], title: 'NASA’s Dragonfly Gears Up to Probe Titan', description: 'Science instruments continue to arrive at APL.' }]).length === 0);
+    check('pre-check: a discussion ("चर्चा") story is NOT skipped', hb.precheckSourceRisk([{ ...licensed[0], title: 'डिजिटल निगरानी पर चर्चा', description: 'राज्य हिंसा से सुरक्षा' }]).length === 0);
+    check('pre-check: official election notice is not skipped for lack of an official source', !hb.precheckSourceRisk([{ ...official[0], title: 'Election Commission announces bypoll schedule' }]).some((r) => r.includes('without an official source')));
+
+    // needs_research: second source → requeue; else drop after 24 h
+    const at = (h: number) => new Date(Date.UTC(2026, 11, 20, h));
+    const gv = { source: 'gv', sourceName: 'Global Voices', rightsMode: 'licensed', createdAt: at(0) };
+    check('needs_research: waits under 24 h', needsResearchDecision({ item: { source: 'gv', since: at(1) }, members: [gv], now: at(10) }).action === 'wait');
+    check('needs_research: dropped after 24 h without a second source', needsResearchDecision({ item: { source: 'gv', since: at(1) }, members: [gv], now: new Date(at(1).getTime() + 25 * 3600_000) }).action === 'drop');
+    check('needs_research: a new rights-cleared source → requeued', needsResearchDecision({ item: { source: 'gv', since: at(1) }, members: [gv, { source: 'mygov', sourceName: 'MyGov', rightsMode: 'official_public', createdAt: at(5) }], now: at(6) }).action === 'requeue');
+    check('needs_research: a headline-only source does not count', needsResearchDecision({ item: { source: 'gv', since: at(1) }, members: [gv, { source: 'x', sourceName: 'X', rightsMode: 'metadata_only', createdAt: at(5) }], now: at(6) }).action === 'wait');
+  }
+
   console.log(`\n${passed} passed, ${failed} failed`);
   process.exit(failed ? 1 : 0);
 }

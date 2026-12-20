@@ -18,6 +18,9 @@ const BREAKING_WINDOW_MS = 3 * 3600_000;
 export const WORKER_ID = `${os.hostname()}:${process.pid}`;
 const SOURCE_LOCK_MS = 5 * 60_000;
 const MAX_BACKOFF_MS = 24 * 3600_000;
+/** After this many failures in a row a source is auto-paused: one probe every AUTO_PAUSE_PROBE_MS, one alert. */
+export const AUTO_PAUSE_AFTER_FAILURES = 10;
+export const AUTO_PAUSE_PROBE_MS = 6 * 3600_000;
 
 /** Only env vars with this prefix may be referenced by a source (an admin can never point a feed at JWT_SECRET). */
 export const API_KEY_ENV_PATTERN = /^NEWS_API_KEY_[A-Z0-9_]{1,60}$/;
@@ -287,7 +290,8 @@ export async function fetchSource(sourceId: string, trigger: 'schedule' | 'manua
       update.etag = String(res.headers.etag || '').slice(0, 300);
       update.lastModified = String(res.headers['last-modified'] || '').slice(0, 100);
     }
-    Object.assign(update, { lastSuccessAt: now, lastError: '', lastErrorCode: '', consecutiveFailures: 0, lastHttpStatus: outcome.httpStatus, nextFetchAt: new Date(Date.now() + intervalMs) });
+    Object.assign(update, { lastSuccessAt: now, lastError: '', lastErrorCode: '', consecutiveFailures: 0, lastHttpStatus: outcome.httpStatus, nextFetchAt: new Date(Date.now() + intervalMs), autoPausedAt: null, autoPausedReason: '' });
+    if ((source as any).autoPausedAt) logger.info(`News fetch: "${source.name}" works again; auto-pause lifted.`);
   } catch (err) {
     const fe = err instanceof FetchError ? err : err instanceof FeedParseError ? new FetchError(err.message, err.code) : null;
     const message = fe ? fe.message : 'Unexpected error while fetching (see server log)';
@@ -299,12 +303,15 @@ export async function fetchSource(sourceId: string, trigger: 'schedule' | 'manua
     const failures = (source.consecutiveFailures || 0) + 1;
     // Permanent refusals (403/404…) wait a day instead of hammering the publisher every cycle.
     const wait = fe?.permanent ? MAX_BACKOFF_MS : backoffMs(intervalMs, failures, fe?.retryAfterSeconds);
+    const wasPaused = Boolean((source as any).autoPausedAt);
+    const autoPause = failures >= AUTO_PAUSE_AFTER_FAILURES;
     Object.assign(update, {
       lastError: message,
       lastErrorCode: outcome.errorCode,
       lastHttpStatus: outcome.httpStatus,
       consecutiveFailures: failures,
-      nextFetchAt: new Date(Date.now() + wait),
+      nextFetchAt: new Date(Date.now() + (autoPause ? Math.max(wait, AUTO_PAUSE_PROBE_MS) : wait)),
+      ...(autoPause ? { autoPausedAt: (source as any).autoPausedAt || now, autoPausedReason: `${failures} fetches in a row failed (${outcome.errorCode}): ${message}`.slice(0, 500) } : {}),
     });
     // Safe diagnostics only: source name, host, status and code (never the full URL: keys may be in the query).
     let host = '';
@@ -314,7 +321,10 @@ export async function fetchSource(sourceId: string, trigger: 'schedule' | 'manua
       /* invalid URLs are refused on save */
     }
     logger.warn(`News fetch failed for "${source.name}" [${host}] code=${outcome.errorCode} status=${outcome.httpStatus ?? '-'} (${failures} in a row${fe?.permanent ? ', permanent: next try in 24 h' : ''}): ${message}`);
-    if (failures >= (settings.sourceFailureAlertThreshold || 3)) {
+    if (autoPause && !wasPaused) {
+      // One alert when the source is paused; no daily repeats while it stays paused.
+      void raiseAlert(`source-paused:${source._id}`, `News source auto-paused: ${source.name}`, `${failures} fetches in a row have failed (last error: ${message}). It is now tried only every ${AUTO_PAUSE_PROBE_MS / 3600_000} h and resumes by itself when it works again.`);
+    } else if (!wasPaused && failures >= (settings.sourceFailureAlertThreshold || 3)) {
       void raiseAlert(`source:${source._id}`, `News source failing: ${source.name}`, `${failures} fetches in a row have failed. Last error: ${message}`);
     }
   }

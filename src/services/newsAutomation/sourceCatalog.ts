@@ -265,7 +265,7 @@ async function runTest(e: Pick<CatalogEntry, 'type' | 'feedUrl' | 'rightsMode' |
 export async function catalogStatus() {
   const urls = SOURCE_CATALOG.map((e) => e.feedUrl);
   const existing = await NewsSourceModel.find({ $or: [{ catalogKey: { $in: SOURCE_CATALOG.map((e) => e.key) } }, { feedUrl: { $in: urls } }] })
-    .select('name feedUrl catalogKey enabled autoManaged rightsMode lastSuccessAt lastError lastErrorCode consecutiveFailures totalItems lastTest lastVerifiedAt')
+    .select('name feedUrl catalogKey enabled autoManaged rightsMode lastSuccessAt lastError lastErrorCode consecutiveFailures autoPausedAt autoPausedReason totalItems lastTest lastVerifiedAt')
     .lean();
   return {
     version: CATALOG_VERSION,

@@ -1,6 +1,6 @@
 import { env } from '../../config/env';
 import { isDatabaseReady } from '../../config/db';
-import { ArticleModel, AutomationCounterModel, AutomationLockModel, AutomationRunLogModel, NewsItemModel, NewsSourceModel } from '../../models';
+import { ArticleModel, AutomationCounterModel, AutomationLockModel, AutomationRunLogModel, GENERATION_RIGHTS, NewsItemModel, NewsSourceModel } from '../../models';
 import { logger } from '../../utils/logger';
 import { fetchSource, WORKER_ID } from './fetcher';
 import { claimNextQueued, processClaimedItem } from './generator';
@@ -9,7 +9,8 @@ import { raiseAlert } from './alerts';
 import { getAutomationSettings, istDay, istDayStart, type AutomationSettingsDoc } from './settings';
 import { planDrafting, publishStale, type PacingPlan } from './pacing';
 import { autoSyncCatalogIfNeeded, verifyCatalogSources } from './sourceCatalog';
-import { AUTO_DRAFT_MAX_AGE_HOURS, queueRank, sortByQueuePriority, tooOldForAutoDraft } from './hardBlocks';
+import { AUTO_DRAFT_MAX_AGE_HOURS, precheckSourceRisk, queueRank, sortByQueuePriority, tooOldForAutoDraft } from './hardBlocks';
+import { resolveNeedsResearch } from './needsResearch';
 
 /**
  * News automation worker.
@@ -295,6 +296,7 @@ export async function runCycle(trigger: Trigger): Promise<Record<string, unknown
           status: 'new',
           isClusterLeader: true,
           rightsMode: { $in: ['licensed', 'official_public'] },
+          'autoSkip.at': { $exists: false },
           $or: [{ sourcePublishedAt: { $gte: cutoff } }, { sourcePublishedAt: null, createdAt: { $gte: cutoff } }],
         };
         const topics = (settings.autoGenerateTopics || []) as string[];
@@ -318,13 +320,28 @@ export async function runCycle(trigger: Trigger): Promise<Record<string, unknown
         // Queue only what this cycle can draft: the order is re-decided every cycle, so the freshest
         // breaking story always goes first instead of waiting behind an old backlog.
         const waiting = await NewsItemModel.countDocuments({ status: 'queued', $or: [{ nextAttemptAt: null }, { nextAttemptAt: { $lte: new Date() } }] });
-        candidates.splice(Math.max(0, slots - waiting));
+        const wanted = Math.max(0, slots - waiting);
         let queued = 0;
+        let skipped = 0;
+        // Pre-check (no AI call): a story whose source text already hits a hard-block is not drafted
+        // automatically, so the daily AI calls go to stories that can be published.
         for (const c of candidates) {
+          if (queued >= wanted || skipped >= 50) break;
+          const members = await NewsItemModel.find({ cluster: c.cluster || c._id, rightsMode: { $in: GENERATION_RIGHTS } }).select('title description trustLevel rightsMode').lean();
+          const risk = precheckSourceRisk(members.map((m) => ({ title: m.title, description: m.description || '', trustLevel: m.trustLevel, rightsMode: m.rightsMode })));
+          if (risk.length) {
+            await NewsItemModel.updateOne(
+              { _id: c._id, status: 'new' },
+              { $set: { autoSkip: { at: new Date(), reasons: risk }, lastError: `Not drafted automatically (saves an AI call): likely hard-block — ${risk.join('; ')}. An editor can still generate it.`.slice(0, 1000) } },
+            );
+            skipped += 1;
+            continue;
+          }
           const r = await NewsItemModel.updateOne({ _id: c._id, status: 'new' }, { $set: { status: 'queued', lastError: '', attempts: 0, queueRank: c.rank } });
           queued += r.modifiedCount;
         }
         summary.autoQueued = queued;
+        if (skipped) summary.precheckSkipped = skipped;
       }
       // 3. Generate queued drafts (lease renewed after each AI call)
       // A held or rejected draft does not use up the cycle: the loop goes on with the next story while
@@ -334,9 +351,12 @@ export async function runCycle(trigger: Trigger): Promise<Record<string, unknown
         summary.generation = await processQueue(Math.min(GENERATIONS_PER_CYCLE_HARD_CAP, slots), renewLease, async () => (await aiCallsToday()) - startUsed >= slots);
         summary.aiCalls = Math.max(0, (await aiCallsToday()) - startUsed);
       }
-      // 4. Housekeeping: untouched stories without a draft expire after 30 days.
+      // 4. Housekeeping: untouched stories without a draft expire after 30 days; "needs research" stories are
+      //    re-queued when a second rights-cleared source joins, or dropped after 24 h.
       const purged = await purgeStaleItems();
       if (purged) summary.purged = purged;
+      const research = await resolveNeedsResearch();
+      if (research.requeued || research.dropped) summary.needsResearch = research;
       await releaseLease(summary, trigger);
       await writeRunLog(trigger, startedAt, summary);
       return summary;

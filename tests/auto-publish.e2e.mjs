@@ -235,6 +235,27 @@ async function main() {
   const museumUn = await db.collection('articles').findOne({ _id: museum.art._id });
   check('1-click unpublish takes the auto-published article off the site', unpub.status === 200 && museumUn.status !== 'published', { status: unpub.status, now: museumUn.status });
 
+  /* ================= 7a-2. Lone [VERIFY] placeholder for a side detail ================= */
+  console.log('\nLone [VERIFY] placeholder (side detail) vs several placeholders');
+  const withMarker = (art, markers) => {
+    const content = JSON.parse(JSON.stringify(art.content));
+    const para = content.content.find((n) => n.type === 'paragraph' && n.content?.[0]?.text);
+    para.content[0].text = `${para.content[0].text} ${markers.map((m) => `[पुष्टि करें: ${m}]`).join(' और ')}`;
+    return content;
+  };
+  const treeNow = await db.collection('articles').findOne({ _id: tree.art._id });
+  await db.collection('articles').updateOne({ _id: tree.art._id }, { $set: { content: withMarker(treeNow, ['उद्घाटन की तारीख']), updatedAt: new Date() } });
+  const sportsNow = await db.collection('articles').findOne({ _id: sports.art._id });
+  await db.collection('articles').updateOne({ _id: sports.art._id }, { $set: { content: withMarker(sportsNow, ['खिलाड़ियों के नाम', 'स्कोर']), updatedAt: new Date() } });
+  const lone = await admin.call('POST', RC, { body: { apply: true, articleIds: [String(tree.art._id), String(sports.art._id)] } });
+  const treePub = await db.collection('articles').findOne({ _id: tree.art._id }, { projection: { status: 1, content: 1, contentText: 1, ai: 1 } });
+  const treeHist = await db.collection('articlehistories').find({ article: tree.art._id, action: 'auto_publish_checked' }).toArray();
+  check('one placeholder in the body → removed and published', treePub.status === 'published' && !/पुष्टि करें/.test(JSON.stringify(treePub.content)) && !/पुष्टि करें/.test(treePub.contentText || ''), { status: treePub.status, ap: treePub.ai?.autoPublish?.reasons, res: lone.json?.data });
+  check('history records the removed placeholder', treeHist.some((h) => /placeholder/i.test(h.note || '')), treeHist.map((h) => h.note));
+  const sportsAfter = await db.collection('articles').findOne({ _id: sports.art._id });
+  check('two placeholders → still held (hard-block d), text unchanged', sportsAfter.status === 'draft' && sportsAfter.ai.autoPublish.decision === 'held' && failedChecks(sportsAfter).includes('hb_fact_check') && /पुष्टि करें/.test(JSON.stringify(sportsAfter.content)), sportsAfter.ai?.autoPublish);
+  await admin.call('POST', `/api/articles/${tree.art._id}/unpublish`);
+
   /* ================= 7b. Routine public notices: AI-only "politics" label ================= */
   console.log('\nRoutine public notices (approved official catalog source)');
   // Manual approval ON here: an eligible notice becomes "ready" (never published by this test).
@@ -289,7 +310,8 @@ async function main() {
 
   /* ================= 9. Social compatibility ================= */
   console.log('\nSocial media compatibility');
-  const draftIds = [book, tree, sports, art, clean, dupLib].map((x) => x.art?._id).filter(Boolean);
+  // (tree was published in 7a-2 and unpublished again, like museum.)
+  const draftIds = [book, sports, art, clean, dupLib].map((x) => x.art?._id).filter(Boolean);
   check('no social post for any article that is not published', (await db.collection('socialposts').countDocuments({ article: { $in: draftIds } })) === 0);
   if (socialActive) {
     const libPosts = await waitFor(async () => {

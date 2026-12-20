@@ -199,6 +199,14 @@ function requestOnce(url: URL, options: SafeFetchOptions, deadline: number): Pro
           res.destroy();
           return reject(new FetchError(`The response from ${url.hostname} is too large`, 'TOO_LARGE', res.statusCode));
         }
+        // 204/304 have no body even when the server repeats "Content-Encoding: gzip" (Global Voices does):
+        // decompressing an empty body fails, so these never go through the decoder.
+        if (res.statusCode === 204 || res.statusCode === 304) {
+          res.resume();
+          res.on('end', () => resolve({ status: res.statusCode || 0, headers: res.headers, body: '', buffer: Buffer.alloc(0), finalUrl: url.toString() }));
+          res.on('error', () => resolve({ status: res.statusCode || 0, headers: res.headers, body: '', buffer: Buffer.alloc(0), finalUrl: url.toString() }));
+          return;
+        }
         const encoding = String(res.headers['content-encoding'] || '').toLowerCase();
         let stream: NodeJS.ReadableStream = res;
         if (encoding === 'gzip' || encoding === 'x-gzip') stream = res.pipe(zlib.createGunzip());

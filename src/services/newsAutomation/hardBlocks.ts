@@ -53,15 +53,62 @@ export interface HardBlockInput {
   conflicts: number;
   /** False when the AI said the sources do not contain enough information. */
   sufficientInformation: boolean;
+  /** Lone placeholders already removed from the texts (see markerCleanupPlan); reported in (d). */
+  removedMarkers?: number;
 }
 
 export const MARKER = /\[(पुष्टि करें|पुष्टि आवश्यक|VERIFY)[^\]]*\]/i;
+const MARKER_ALL = new RegExp(MARKER.source, 'gi');
 
-const enWord = (text: string, w: string) => new RegExp(`(^|[^\\p{L}\\p{N}])${w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/ /g, '\\s+')}($|[^\\p{L}\\p{N}])`, 'iu').test(text);
-/** Terms found in a text: Hindi by substring, English by whole word. */
-export function findTerms(text: string, terms: { hi: string[]; en: string[] }): string[] {
+const escapeRe = (w: string) => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/ /g, '\\s+');
+const enWord = (text: string, w: string) => new RegExp(`(^|[^\\p{L}\\p{N}])${escapeRe(w)}($|[^\\p{L}\\p{N}])`, 'iu').test(text);
+/**
+ * Hindi whole word (letters AND vowel signs count as part of a word), optionally with the plural ending "ों".
+ * Needed where a short term is the start of an unrelated word: "चर्च" in "चर्चा" (discussion), "सिख" in
+ * "सिखाया" (taught), "बढ़त" (lead, in an election) in "बढ़ती" (rising).
+ */
+const hiWord = (text: string, w: string) => new RegExp(`(^|[^\\p{L}\\p{M}\\p{N}])${escapeRe(w)}(ों)?($|[^\\p{L}\\p{M}\\p{N}])`, 'u').test(text);
+/** Terms found in a text: Hindi by substring (catches inflections) or, with hiWholeWord, by whole word; English by whole word. */
+export function findTerms(text: string, terms: { hi: string[]; en: string[] }, opts: { hiWholeWord?: boolean } = {}): string[] {
   const t = (text || '').toLowerCase();
-  return [...terms.hi.filter((w) => t.includes(w)), ...terms.en.filter((w) => enWord(t, w))];
+  return [...terms.hi.filter((w) => (opts.hiWholeWord ? hiWord(t, w) : t.includes(w))), ...terms.en.filter((w) => enWord(t, w))];
+}
+
+/* ---------------- lone [VERIFY] markers ---------------- */
+export function countMarkers(text: string): number {
+  return ((text || '').match(MARKER_ALL) || []).length;
+}
+
+/** Removes [पुष्टि करें: …] / [VERIFY: …] placeholders and tidies the spacing around them. */
+export function removeMarkers(text: string): string {
+  return (text || '')
+    .replace(new RegExp(`[ \\t]*${MARKER.source}`, 'gi'), '')
+    .replace(/[ \t]+([।.,;:!?])/g, '$1')
+    .replace(/[ \t]{2,}/g, ' ')
+    .trim();
+}
+
+/**
+ * May the AI's [VERIFY] placeholders be removed instead of holding the draft?
+ *
+ * The AI sometimes adds a placeholder for a peripheral detail the source simply does not give (a launch
+ * year, a YouTube subscriber count). The placeholder replaces the fact, so the text asserts nothing about
+ * it: removing the placeholder leaves only sourced statements. Allowed ONLY when
+ *   - the headline, subtitle and summary have no placeholder;
+ *   - the Hindi body and the English body each have at most ONE (several = core facts are missing);
+ *   - the AI said the sources contain enough information.
+ * Every other part of hard-block (d) still applies to the cleaned text (claims, conflicts, ...).
+ */
+export function markerCleanupPlan(p: { hiHead: string; hiBody: string; enHead: string; enBody: string; sufficientInformation: boolean }): { allowed: boolean; removed: number; reason: string } {
+  const hiBody = countMarkers(p.hiBody);
+  const enBody = countMarkers(p.enBody);
+  const head = countMarkers(p.hiHead) + countMarkers(p.enHead);
+  const removed = hiBody + enBody;
+  if (!removed && !head) return { allowed: false, removed: 0, reason: 'No placeholder.' };
+  if (head) return { allowed: false, removed: 0, reason: 'A placeholder is in the headline, subtitle or summary.' };
+  if (hiBody > 1 || enBody > 1) return { allowed: false, removed: 0, reason: `${hiBody} Hindi / ${enBody} English placeholders: several facts are missing.` };
+  if (!p.sufficientInformation) return { allowed: false, removed: 0, reason: 'The AI said the sources do not contain enough information.' };
+  return { allowed: true, removed, reason: `${removed} lone placeholder(s) for a missing side detail removed; the detail is left out.` };
 }
 
 export const isOfficialSource = (s: SourceInfo) => s.trustLevel === 'official' || s.rightsMode === 'official_public';
@@ -99,7 +146,8 @@ export function checkCommunalTension(input: HardBlockInput): PolicyCheck {
   const text = `${input.hiText}\n${input.enText}`;
   const label = 'Hard-block (b): communal / religious tension';
   const explicit = findTerms(text, COMMUNAL_EXPLICIT);
-  const religion = findTerms(text, RELIGION);
+  // Whole words: "चर्च" must not match "चर्चा" (discussion), nor "सिख" "सिखाया" (taught).
+  const religion = findTerms(text, RELIGION, { hiWholeWord: true });
   const tension = findTerms(text, TENSION);
   const aiCommunal = input.aiSensitivity.includes('communal');
   if (explicit.length) return { key: 'hb_communal', label, passed: false, detail: `Communal terms: ${short(explicit)}.` };
@@ -129,12 +177,14 @@ export function checkFactCheck(input: HardBlockInput): PolicyCheck {
   if (bad.length) problems.push(`${bad.length} of ${input.claims.length} claim(s) not found in the source text`);
   return problems.length
     ? { key: 'hb_fact_check', label, passed: false, detail: `${problems.join('; ')}.` }
-    : { key: 'hb_fact_check', label, passed: true, detail: `All ${input.claims.length} claim(s) matched the source text (automated match).` };
+    : { key: 'hb_fact_check', label, passed: true, detail: `All ${input.claims.length} claim(s) matched the source text (automated match).${input.removedMarkers ? ` ${input.removedMarkers} lone [VERIFY] placeholder(s) for a missing side detail removed.` : ''}` };
 }
 
 /* ---------------- (e) election speculation ---------------- */
+/** "बढ़त" (a lead in the count) is matched as a whole word: "बढ़ती"/"बढ़ते" (rising) is not speculation. */
+const SPECULATION_WHOLE_WORD = { hi: ['बढ़त'], en: [] as string[] };
 const SPECULATION = {
-  hi: ['एग्जिट पोल', 'एक्जिट पोल', 'ओपिनियन पोल', 'बढ़त', 'आगे चल रहे', 'पीछे चल रहे', 'जीत सकते', 'जीत सकती', 'हार सकते', 'जीतने की संभावना', 'संभावित नतीजे', 'अनुमान', 'रुझान', 'सीटें मिल सकती', 'सर्वे के मुताबिक', 'सर्वेक्षण के अनुसार'],
+  hi: ['एग्जिट पोल', 'एक्जिट पोल', 'ओपिनियन पोल', 'आगे चल रहे', 'पीछे चल रहे', 'जीत सकते', 'जीत सकती', 'हार सकते', 'जीतने की संभावना', 'संभावित नतीजे', 'अनुमान', 'रुझान', 'सीटें मिल सकती', 'सर्वे के मुताबिक', 'सर्वेक्षण के अनुसार'],
   en: ['exit poll', 'exit polls', 'opinion poll', 'projection', 'projected', 'likely to win', 'expected to win', 'could win', 'may win', 'leading in', 'trailing', 'trends show', 'predict', 'predicted', 'prediction', 'swing', 'forecast'],
 };
 export function checkElectionSpeculation(input: HardBlockInput): PolicyCheck {
@@ -142,7 +192,7 @@ export function checkElectionSpeculation(input: HardBlockInput): PolicyCheck {
   const text = `${input.hiText}\n${input.enText}`;
   const election = findTerms(text, SENSITIVITY_KEYWORDS.elections);
   if (!election.length && !input.aiSensitivity.includes('elections')) return { key: 'hb_election', label, passed: true, detail: 'Not an election story.' };
-  const spec = findTerms(text, SPECULATION);
+  const spec = [...findTerms(text, SPECULATION), ...findTerms(text, SPECULATION_WHOLE_WORD, { hiWholeWord: true })];
   if (spec.length) return { key: 'hb_election', label, passed: false, detail: `Election story with speculation (${short(spec)}).` };
   if (!(allOfficial(input.sources) && allClaimsSupported(input.claims))) return { key: 'hb_election', label, passed: false, detail: `Election story (${short(election) || 'AI label'}) not matched to an official (ECI / government) source.` };
   return { key: 'hb_election', label, passed: true, detail: 'Election information from an official source; every claim matches it.' };
@@ -188,10 +238,92 @@ export function evaluateHardBlocks(input: HardBlockInput): PolicyCheck[] {
 }
 
 /* ---------------- quality gate: numbers in headline and summary ---------------- */
-/** Numbers in the headline/summary that do not appear in any source text (empty = all match). */
-export function unmatchedNumbers(headlineAndSummary: string, sourceTexts: string[]): string[] {
+/**
+ * Numbers in the headline/summary that do not appear in any source text (empty = all match).
+ * A date that is a source's publication date ("15 सितंबर 2026") counts as found (see publicationDateNumbers).
+ */
+export function unmatchedNumbers(headlineAndSummary: string, sourceTexts: string[], publishedDates: (Date | string | null | undefined)[] = []): string[] {
   const available = new Set(sourceTexts.flatMap((t) => extractNumbers(t)));
-  return extractNumbers(headlineAndSummary).filter((n) => !available.has(n));
+  const dates = publicationDateNumbers(headlineAndSummary, publishedDates);
+  return extractNumbers(headlineAndSummary).filter((n) => !available.has(n) && !dates.has(n));
+}
+
+/* ---------------- pre-check before spending an AI call ---------------- */
+/**
+ * Cheap keyword screen over the SOURCE headlines and teasers, run before a story is queued automatically.
+ * It reports only hard-blocks that the finished draft would certainly hit as well (the same word lists and
+ * the same official-source exceptions), so the daily AI calls go to stories that can actually be published.
+ * Editors can still ask for a draft of a skipped story ("Generate").
+ */
+export function precheckSourceRisk(sources: SourceInfo[]): string[] {
+  const text = sources.map((s) => `${s.title}\n${s.description || ''}`).join('\n');
+  const official = allOfficial(sources);
+  const reasons: string[] = [];
+  const explicit = findTerms(text, COMMUNAL_EXPLICIT);
+  const religion = findTerms(text, RELIGION, { hiWholeWord: true });
+  const tension = findTerms(text, TENSION);
+  if (explicit.length) reasons.push(`(b) communal terms: ${short(explicit)}`);
+  else if (religion.length && tension.length) reasons.push(`(b) religious context (${short(religion)}) with tension (${short(tension)})`);
+  const allegation = findTerms(text, SENSITIVITY_KEYWORDS.allegations);
+  if (allegation.length && !official) reasons.push(`(a) allegation wording without an official source: ${short(allegation)}`);
+  const viral = findTerms(text, SENSITIVITY_KEYWORDS.viral_claim);
+  if (viral.length && !official) reasons.push(`(c) viral-claim wording without an official source: ${short(viral)}`);
+  const election = findTerms(text, SENSITIVITY_KEYWORDS.elections);
+  const spec = [...findTerms(text, SPECULATION), ...findTerms(text, SPECULATION_WHOLE_WORD, { hiWholeWord: true })];
+  if (election.length && (spec.length || !official)) reasons.push(`(e) election story ${spec.length ? `with speculation (${short(spec)})` : `(${short(election)}) without an official source`}`);
+  const remedy = findTerms(text, HOME_REMEDY);
+  const medicine = findTerms(text, MEDICINE_OR_DOSE);
+  if (remedy.length) reasons.push(`(g) home remedy: ${short(remedy)}`);
+  else if (medicine.length && !(official && findTerms(text, HEALTH_ANNOUNCEMENT).length)) reasons.push(`(g) medicine or dosage: ${short(medicine)}`);
+  return reasons;
+}
+
+/* ---------------- publication dates ---------------- */
+const MONTHS: [RegExp, number][] = [
+  [/जनवरी|january|jan/, 1], [/फ़रवरी|फरवरी|february|feb/, 2], [/मार्च|march|mar/, 3], [/अप्रैल|अप्रेल|april|apr/, 4],
+  [/मई|may/, 5], [/जून|june|jun/, 6], [/जुलाई|july|jul/, 7], [/अगस्त|august|aug/, 8],
+  [/सितंबर|सितम्बर|september|sept|sep/, 9], [/अक्टूबर|अक्तूबर|october|oct/, 10], [/नवंबर|नवम्बर|november|nov/, 11], [/दिसंबर|दिसम्बर|december|dec/, 12],
+];
+const MONTH_ALT = 'जनवरी|फ़रवरी|फरवरी|मार्च|अप्रैल|अप्रेल|मई|जून|जुलाई|अगस्त|सितंबर|सितम्बर|अक्टूबर|अक्तूबर|नवंबर|नवम्बर|दिसंबर|दिसम्बर|january|february|march|april|may|june|july|august|september|october|november|december|sept|jan|feb|mar|apr|jun|jul|aug|sep|oct|nov|dec';
+const monthNumber = (name: string) => MONTHS.find(([re]) => new RegExp(`^(${re.source})$`, 'i').test(name))?.[1] || 0;
+const B = '(?<![\\p{L}\\p{M}\\p{N}])';
+const E = '(?![\\p{L}\\p{M}\\p{N}])';
+const DAY_MONTH = new RegExp(`${B}(\\d{1,2})\\s+(${MONTH_ALT})\\.?${E},?\\s*(\\d{4})?`, 'giu');
+const MONTH_DAY = new RegExp(`${B}(${MONTH_ALT})\\.?\\s+(\\d{1,2})${E},?\\s*(\\d{4})?`, 'giu');
+
+/**
+ * Number tokens of `text` that belong to a date equal to one of the sources' publication dates
+ * (calendar day in UTC or in IST: the AI sees the UTC time stamp, a reader the Indian date).
+ * "15 सितंबर 2026" or "Sept. 15, 2026" when a source was published on 15 Sep 2026 → {"15", "2026"}.
+ * The AI is shown each source's "Published:" line, so stating that date is a sourced fact. A bare
+ * number never matches: it must be written as a date with a month name.
+ */
+export function publicationDateNumbers(text: string, publishedDates: (Date | string | null | undefined)[]): Set<string> {
+  const out = new Set<string>();
+  const days: { y: number; m: number; d: number }[] = [];
+  for (const raw of publishedDates) {
+    if (!raw) continue;
+    const t = new Date(raw).getTime();
+    if (!Number.isFinite(t)) continue;
+    for (const shift of [0, 5.5 * 3600_000]) {
+      const x = new Date(t + shift);
+      days.push({ y: x.getUTCFullYear(), m: x.getUTCMonth() + 1, d: x.getUTCDate() });
+    }
+  }
+  if (!days.length || !text) return out;
+  const latin = text.replace(/[०-९]/g, (c) => String(c.charCodeAt(0) - 0x966));
+  const consider = (day: string, month: string, year?: string) => {
+    const m = monthNumber(month.toLowerCase());
+    const d = Number(day);
+    const y = year ? Number(year) : 0;
+    if (days.some((x) => x.d === d && x.m === m && (!y || x.y === y))) {
+      out.add(day);
+      if (year) out.add(year);
+    }
+  };
+  for (const mt of latin.matchAll(DAY_MONTH)) consider(mt[1], mt[2], mt[3]);
+  for (const mt of latin.matchAll(MONTH_DAY)) consider(mt[2], mt[1], mt[3]);
+  return out;
 }
 
 /* ---------------- queue priority ---------------- */
