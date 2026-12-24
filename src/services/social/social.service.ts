@@ -15,7 +15,8 @@ import { logger } from '../../utils/logger';
 import { notifyPermission } from '../notification.service';
 import { istDay, istDayStart } from '../newsAutomation/settings';
 import { aiContent, composeText, pickLanguage, sensitivityOf, templateContent, type SocialArticle } from './content';
-import { PLATFORM_REQUIREMENTS, PlatformError, publishToPlatform, verifyAccount } from './platforms';
+import { env } from '../../config/env';
+import { PLATFORM_REQUIREMENTS, PlatformError, publishToPlatform, resolveMetaPageToken, verifyAccount } from './platforms';
 import { decryptToken, encryptToken, socialCryptoReady } from './tokenCrypto';
 
 export interface SocialActor {
@@ -88,7 +89,18 @@ export async function listAccounts() {
       lastCheckedAt: a?.lastCheckedAt || null,
       lastPublishedAt: a?.lastPublishedAt || null,
       lastError: a?.lastError || '',
-      status: !a?.connected ? (platform === 'linkedin' ? 'access_required' : 'not_connected') : a.needsReconnect ? 'reconnect_needed' : a.enabled ? 'active' : 'connected_off',
+      serverAllowed: env.socialPublishingAllowed[platform],
+      status: !a?.connected
+        ? platform === 'linkedin'
+          ? 'access_required'
+          : 'not_connected'
+        : a.needsReconnect
+          ? 'reconnect_needed'
+          : !env.socialPublishingAllowed[platform]
+            ? 'disabled_by_server'
+            : a.enabled
+              ? 'active'
+              : 'connected_off',
     };
   });
 }
@@ -107,10 +119,16 @@ export async function connectAccount(platform: SocialPlatform, input: { accessTo
   if (!socialCryptoReady()) {
     throw new ApiError(503, 'Set SOCIAL_TOKEN_SECRET (32+ random characters) in the backend environment before connecting accounts.', 'SOCIAL_NOT_CONFIGURED');
   }
-  const token = input.accessToken.trim();
+  let token = input.accessToken.trim();
+  const externalId = (input.externalId || '').trim();
   let verified;
   try {
-    verified = await verifyAccount(platform, token, (input.externalId || '').trim());
+    if (platform === 'facebook' || platform === 'instagram') {
+      // A user token (e.g. from Graph API Explorer) is turned into the Page token for the configured Page.
+      const pageHint = platform === 'facebook' ? externalId || serverId('facebook') : serverId('facebook');
+      token = (await resolveMetaPageToken(token, pageHint)).token;
+    }
+    verified = await verifyAccount(platform, token, externalId);
   } catch (err) {
     throw platformError(err);
   }
@@ -140,6 +158,49 @@ export async function connectAccount(platform: SocialPlatform, input: { accessTo
   return account;
 }
 
+const NUMERIC_ID = /^\d{5,25}$/;
+
+/** Page / Instagram ids from the server environment (ignored when malformed). */
+function serverId(platform: 'facebook' | 'instagram'): string {
+  const v = platform === 'facebook' ? env.FACEBOOK_PAGE_ID : env.INSTAGRAM_ACCOUNT_ID;
+  return v && NUMERIC_ID.test(v) ? v : '';
+}
+
+/**
+ * Connects Facebook / Instagram with META_ACCESS_TOKEN from the server environment, pinned to
+ * FACEBOOK_PAGE_ID / INSTAGRAM_ACCOUNT_ID. The token never leaves the server.
+ */
+export async function connectFromServerEnv(platform: SocialPlatform, actor: SocialActor) {
+  if (platform !== 'facebook' && platform !== 'instagram') throw new ApiError(400, 'Server credentials exist only for Facebook and Instagram.', 'BAD_PLATFORM');
+  if (!env.META_ACCESS_TOKEN) throw new ApiError(409, 'META_ACCESS_TOKEN is not set in the backend environment.', 'SERVER_TOKEN_MISSING');
+  return connectAccount(platform, { accessToken: env.META_ACCESS_TOKEN, externalId: serverId(platform) }, actor);
+}
+
+type ConfigState = 'configured' | 'missing' | 'invalid';
+
+/** Which social variables the server has. Values are never returned, only their state. */
+export function socialServerConfig() {
+  const state = (v: string | undefined, valid: (x: string) => boolean = () => true): ConfigState => (!v ? 'missing' : valid(v) ? 'configured' : 'invalid');
+  const flag = (v: string | undefined): ConfigState => (!v ? 'missing' : /^(true|false|1|0|yes|no|on|off)$/i.test(v) ? 'configured' : 'invalid');
+  return {
+    variables: {
+      SOCIAL_TOKEN_SECRET: state(env.SOCIAL_TOKEN_SECRET, (x) => x.length >= 32),
+      META_APP_ID: state(env.META_APP_ID, (x) => /^\d{5,25}$/.test(x)),
+      META_APP_SECRET: state(env.META_APP_SECRET, (x) => /^[a-f0-9]{32}$/i.test(x)),
+      META_ACCESS_TOKEN: state(env.META_ACCESS_TOKEN, (x) => /^[A-Za-z0-9._\-|%]{20,4096}$/.test(x)),
+      FACEBOOK_PAGE_ID: state(env.FACEBOOK_PAGE_ID, (x) => NUMERIC_ID.test(x)),
+      INSTAGRAM_ACCOUNT_ID: state(env.INSTAGRAM_ACCOUNT_ID, (x) => NUMERIC_ID.test(x)),
+      FACEBOOK_PUBLISHING_ENABLED: flag(env.FACEBOOK_PUBLISHING_ENABLED),
+      INSTAGRAM_PUBLISHING_ENABLED: flag(env.INSTAGRAM_PUBLISHING_ENABLED),
+    } as Record<string, ConfigState>,
+    graphVersion: env.META_GRAPH_VERSION,
+    serverToken: Boolean(env.META_ACCESS_TOKEN),
+    facebookPageId: serverId('facebook'),
+    instagramAccountId: serverId('instagram'),
+    publishingAllowed: env.socialPublishingAllowed,
+  };
+}
+
 export async function disconnectAccount(platform: SocialPlatform) {
   await SocialAccountModel.updateOne(
     { platform },
@@ -152,6 +213,9 @@ export async function disconnectAccount(platform: SocialPlatform) {
 export async function setAccountEnabled(platform: SocialPlatform, enabled: boolean) {
   const account = await SocialAccountModel.findOne({ platform });
   if (!account?.connected) throw new ApiError(409, 'Connect the account first.', 'SOCIAL_NOT_CONNECTED');
+  if (enabled && !env.socialPublishingAllowed[platform]) {
+    throw new ApiError(409, `Publishing to ${PLATFORM_REQUIREMENTS[platform].label} is switched off on the server (${platform.toUpperCase()}_PUBLISHING_ENABLED=false).`, 'DISABLED_BY_SERVER');
+  }
   account.enabled = enabled;
   await account.save();
   return account;
@@ -176,7 +240,7 @@ export async function checkAccount(platform: SocialPlatform) {
 
 async function activePlatforms(): Promise<SocialPlatform[]> {
   const docs = await SocialAccountModel.find({ connected: true, enabled: true, needsReconnect: false }).select('platform').lean();
-  return docs.map((d) => d.platform as SocialPlatform);
+  return docs.map((d) => d.platform as SocialPlatform).filter((p) => env.socialPublishingAllowed[p]);
 }
 
 /* --------------------------------------------------------------- posts ---- */
@@ -366,7 +430,9 @@ export async function publishPostNow(id: string, actor: SocialActor, confirmNotP
   let post = await getPost(id);
   if (post.status === 'published') throw new ApiError(409, 'This post is already published.', 'ALREADY_PUBLISHED');
   const account = await SocialAccountModel.findOne({ platform: post.platform }).lean();
-  if (!account?.connected || !account.enabled) throw new ApiError(409, `${PLATFORM_REQUIREMENTS[post.platform as SocialPlatform].label} is not connected or is switched off.`, 'PLATFORM_DISABLED');
+  if (!account?.connected || !account.enabled || !env.socialPublishingAllowed[post.platform as SocialPlatform]) {
+    throw new ApiError(409, `${PLATFORM_REQUIREMENTS[post.platform as SocialPlatform].label} is not connected or is switched off.`, 'PLATFORM_DISABLED');
+  }
   if (post.status === 'pending_approval') post = await approvePost(id, actor, false);
   else if (post.status === 'failed') post = await retryPost(id, actor, confirmNotPublished, false);
   else if (post.status !== 'queued') throw new ApiError(409, `A ${post.status} post cannot be published.`, 'BAD_STATUS');
@@ -439,7 +505,7 @@ export async function processOne(postId: string): Promise<'published' | 'failed'
       return 'skipped';
     }
     const account = await SocialAccountModel.findOne({ platform }).select('+tokenEnc');
-    if (!account?.connected || !account.enabled || account.needsReconnect) {
+    if (!account?.connected || !account.enabled || account.needsReconnect || !env.socialPublishingAllowed[platform]) {
       await finish({ status: 'pending_approval', attempts: Math.max(0, post.attempts - 1), approvalReason: 'The platform was switched off or needs reconnecting', nextAttemptAt: null }, { ok: false, code: 'PLATFORM_DISABLED' });
       return 'skipped';
     }
@@ -610,6 +676,7 @@ export async function socialOverview() {
   return {
     settings,
     configured: socialCryptoReady(),
+    server: socialServerConfig(),
     accounts: accounts.map((a, i) => ({ ...a, lastPost: lastByPlatform[i] || null, publishedToday: today.find((t: any) => t._id === a.platform)?.n || 0 })),
     counts: {
       pendingApproval: counts.pending_approval || 0,

@@ -33,6 +33,13 @@ export async function connect(req: Request, res: Response) {
   sendSuccess(res, (await social.listAccounts()).find((x) => x.platform === platform(req)));
 }
 
+/** Connect with META_ACCESS_TOKEN / FACEBOOK_PAGE_ID / INSTAGRAM_ACCOUNT_ID from the server environment. */
+export async function connectServer(req: Request, res: Response) {
+  const a = await social.connectFromServerEnv(platform(req), actor(req));
+  await recordAudit(req, 'social.connect', 'SocialAccount', String(a._id), { platform: platform(req), externalId: a.externalId, source: 'server_env' });
+  sendSuccess(res, (await social.listAccounts()).find((x) => x.platform === platform(req)));
+}
+
 export async function disconnect(req: Request, res: Response) {
   await social.disconnectAccount(platform(req));
   await recordAudit(req, 'social.disconnect', 'SocialAccount', platform(req));

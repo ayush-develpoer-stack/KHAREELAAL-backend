@@ -1,5 +1,7 @@
+import sharp from 'sharp';
 import { env } from '../../config/env';
 import type { SocialPlatform } from '../../models';
+import { FetchError, safeFetch } from '../newsAutomation/safeFetch';
 
 /**
  * Official platform APIs only:
@@ -112,16 +114,96 @@ async function metaPost(path: string, token: string, params: Record<string, stri
   return r.body;
 }
 
-/** Optional: token expiry via debug_token when the app id/secret are configured on the server. */
-async function metaTokenExpiry(token: string): Promise<Date | null | undefined> {
-  if (!env.META_APP_ID || !env.META_APP_SECRET) return undefined;
+/**
+ * Permissions each Meta flow needs (Page publishing via /{page}/feed; Instagram content publishing via
+ * the Page-linked professional account). pages_show_list is only needed to turn a user token into a
+ * Page token (me/accounts).
+ */
+export const META_REQUIRED_SCOPES: Record<'facebook' | 'instagram', string[]> = {
+  facebook: ['pages_manage_posts', 'pages_read_engagement'],
+  instagram: ['instagram_basic', 'instagram_content_publish', 'pages_read_engagement'],
+};
+
+export interface MetaTokenInfo {
+  type: string;
+  isValid: boolean;
+  /** null = never expires; undefined = unknown */
+  expiresAt: Date | null | undefined;
+  scopes: string[];
+  profileId: string;
+}
+
+const appCredentials = () => (env.META_APP_ID && env.META_APP_SECRET ? `${env.META_APP_ID}|${env.META_APP_SECRET}` : '');
+
+/** debug_token (needs META_APP_ID + META_APP_SECRET on the server). undefined when unavailable. */
+export async function metaTokenInfo(token: string): Promise<MetaTokenInfo | undefined> {
+  const app = appCredentials();
+  if (!app) return undefined;
   try {
-    const body = await metaGet('debug_token', `${env.META_APP_ID}|${env.META_APP_SECRET}`, { input_token: token });
-    const exp = Number(body?.data?.expires_at || 0);
-    return exp > 0 ? new Date(exp * 1000) : null; // 0 = never expires (long-lived Page token)
+    const d = (await metaGet('debug_token', app, { input_token: token }))?.data || {};
+    const exp = Number(d.expires_at || 0);
+    return {
+      type: String(d.type || ''),
+      isValid: Boolean(d.is_valid),
+      expiresAt: exp > 0 ? new Date(exp * 1000) : d.expires_at === 0 ? null : undefined,
+      scopes: Array.isArray(d.scopes) ? d.scopes.map(String) : [],
+      profileId: String(d.profile_id || ''),
+    };
   } catch {
     return undefined;
   }
+}
+
+/** Fails with the exact missing permissions when the server can read the token's scopes. */
+function assertScopes(info: MetaTokenInfo | undefined, required: string[]) {
+  if (!info) return;
+  if (!info.isValid) throw new PlatformError('Meta reports this access token as invalid or expired. Generate a new one and connect again.', 'TOKEN_INVALID', { reconnect: true });
+  if (!info.scopes.length) return;
+  const missing = required.filter((x) => !info.scopes.includes(x));
+  if (missing.length) {
+    throw new PlatformError(
+      `The token is missing these Meta permissions: ${missing.join(', ')}. Generate a new token for the KHAREELAAL app with them granted, then connect again.`,
+      'PERMISSION_DENIED',
+      { reconnect: true },
+    );
+  }
+}
+
+/** GET without an access_token parameter (the OAuth token exchange authenticates with the app secret). */
+async function metaGetNoToken(path: string, params: Record<string, string>) {
+  const r = await call(`${graph(path)}?${new URLSearchParams(params)}`, { method: 'GET' }, false);
+  if (r.status >= 400 || r.body?.error) throw metaError(r.status, r.body);
+  return r.body;
+}
+
+/**
+ * Accepts either a Page access token or a user access token and returns a Page token for `pageId`.
+ * A user token (e.g. from Graph API Explorer) is first exchanged for a long-lived user token when the
+ * app id/secret are configured; Page tokens obtained from a long-lived user token do not expire.
+ * Tokens are never logged or returned to the browser.
+ */
+export async function resolveMetaPageToken(token: string, pageId: string): Promise<{ token: string; converted: boolean }> {
+  const me = await metaGet('me', token, { fields: 'id,name,category' });
+  if (me?.category) return { token, converted: false };
+  let userToken = token;
+  if (appCredentials()) {
+    const ex = await metaGetNoToken('oauth/access_token', { grant_type: 'fb_exchange_token', client_id: env.META_APP_ID!, client_secret: env.META_APP_SECRET!, fb_exchange_token: token });
+    if (ex?.access_token) userToken = String(ex.access_token);
+  }
+  const accounts = await metaGet('me/accounts', userToken, { fields: 'id,name,category,access_token', limit: '100' });
+  const pages: { id: string; name: string; access_token?: string }[] = Array.isArray(accounts?.data) ? accounts.data : [];
+  const page = pageId ? pages.find((p) => String(p.id) === pageId) : pages.length === 1 ? pages[0] : undefined;
+  if (!page?.access_token) {
+    const hint = pages.length ? `It can manage: ${pages.map((p) => `${p.name} (${p.id})`).join(', ').slice(0, 300)}.` : 'It cannot see any Page (pages_show_list not granted, or no Page selected when the token was generated).';
+    throw new PlatformError(
+      pageId
+        ? `This user token has no access to Facebook Page ${pageId}. ${hint} Generate the token again, grant pages_show_list and select this Page.`
+        : `This is a personal user token. ${hint} Enter the Facebook Page ID, or use a Page access token.`,
+      pages.length || pageId ? 'PAGE_NOT_FOUND' : 'WRONG_TOKEN_TYPE',
+      { reconnect: true },
+    );
+  }
+  return { token: String(page.access_token), converted: true };
 }
 
 async function verifyFacebook(token: string, pageId: string): Promise<VerifiedAccount> {
@@ -130,7 +212,9 @@ async function verifyFacebook(token: string, pageId: string): Promise<VerifiedAc
     throw new PlatformError('This is not a Page access token. Use the access token of the Facebook Page (not a personal user token).', 'WRONG_TOKEN_TYPE');
   }
   if (pageId && String(me.id) !== pageId) throw new PlatformError(`The token belongs to Page ${me.id}, not ${pageId}.`, 'ACCOUNT_MISMATCH');
-  return { externalId: String(me.id), name: String(me.name || ''), tokenExpiresAt: await metaTokenExpiry(token) };
+  const info = await metaTokenInfo(token);
+  assertScopes(info, META_REQUIRED_SCOPES.facebook);
+  return { externalId: String(me.id), name: String(me.name || ''), tokenExpiresAt: info?.expiresAt };
 }
 
 async function verifyInstagram(token: string, igUserId: string): Promise<VerifiedAccount> {
@@ -141,7 +225,9 @@ async function verifyInstagram(token: string, igUserId: string): Promise<Verifie
     throw new PlatformError('No Instagram professional (Business/Creator) account is linked to this Facebook Page. Link it in Instagram settings → Account type → Professional, then in Meta Business Suite.', 'INSTAGRAM_NOT_LINKED');
   }
   if (igUserId && String(ig.id) !== igUserId) throw new PlatformError(`The linked Instagram account is ${ig.id}, not ${igUserId}.`, 'ACCOUNT_MISMATCH');
-  return { externalId: String(ig.id), name: ig.username ? `@${ig.username}` : String(ig.id), pageId: String(page.id), tokenExpiresAt: await metaTokenExpiry(token) };
+  const info = await metaTokenInfo(token);
+  assertScopes(info, META_REQUIRED_SCOPES.instagram);
+  return { externalId: String(ig.id), name: ig.username ? `@${ig.username}` : String(ig.id), pageId: String(page.id), tokenExpiresAt: info?.expiresAt };
 }
 
 async function publishFacebook(token: string, pageId: string, input: PublishInput): Promise<PublishResult> {
@@ -153,6 +239,52 @@ async function publishFacebook(token: string, pageId: string, input: PublishInpu
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+const IG_MAX_BYTES = 8 * 1024 * 1024;
+
+/**
+ * Instagram fetches the image itself and rejects anything that is not a public HTTPS JPEG of at most
+ * 8 MB with an aspect ratio between 4:5 and 1.91:1. Checking first avoids broken posts and gives the
+ * editor a clear reason instead of a generic Meta error.
+ */
+export async function checkInstagramImage(imageUrl: string): Promise<{ width: number; height: number; bytes: number }> {
+  if (!imageUrl) throw new PlatformError('Instagram needs a JPEG image; this article has none usable.', 'NO_IMAGE');
+  let url: URL;
+  try {
+    url = new URL(imageUrl);
+  } catch {
+    throw new PlatformError('The Instagram image URL is not valid.', 'IMAGE_INVALID');
+  }
+  if (url.protocol !== 'https:') throw new PlatformError('The Instagram image must be served over HTTPS.', 'IMAGE_INVALID');
+  let fetchUrl = imageUrl;
+  if (env.NODE_ENV === 'test' && env.SOCIAL_TEST_IMAGE_ORIGIN) fetchUrl = `${env.SOCIAL_TEST_IMAGE_ORIGIN.replace(/\/$/, '')}${url.pathname}${url.search}`;
+  let res;
+  try {
+    res = await safeFetch(fetchUrl, { timeoutMs: env.SOCIAL_HTTP_TIMEOUT_MS, maxBytes: IG_MAX_BYTES, headers: { Accept: 'image/jpeg,image/*' } });
+  } catch (err) {
+    if (err instanceof FetchError && err.code === 'TOO_LARGE') throw new PlatformError('The Instagram image is larger than 8 MB.', 'IMAGE_INVALID');
+    if (err instanceof FetchError && ['INVALID_URL', 'BLOCKED_HOST', 'BAD_REDIRECT'].includes(err.code)) throw new PlatformError(`The Instagram image URL is not publicly reachable (${err.code}).`, 'IMAGE_INVALID');
+    throw new PlatformError('The Instagram image could not be downloaded right now. It will be retried.', 'IMAGE_UNREACHABLE', { retryable: true });
+  }
+  if (res.status >= 500 || res.status === 429) throw new PlatformError(`The image host answered HTTP ${res.status}. It will be retried.`, 'IMAGE_UNREACHABLE', { retryable: true });
+  if (res.status !== 200) throw new PlatformError(`The Instagram image is not publicly accessible (HTTP ${res.status}).`, 'IMAGE_INVALID');
+  const buf = res.buffer;
+  if (!(buf.length > 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff)) throw new PlatformError('The Instagram image is not a JPEG (Instagram accepts JPEG only).', 'IMAGE_INVALID');
+  let width = 0;
+  let height = 0;
+  try {
+    const meta = await sharp(buf).metadata();
+    width = meta.width || 0;
+    height = meta.height || 0;
+  } catch {
+    throw new PlatformError('The Instagram image could not be read (damaged JPEG).', 'IMAGE_INVALID');
+  }
+  if (!width || !height) throw new PlatformError('The Instagram image has no readable dimensions.', 'IMAGE_INVALID');
+  const ratio = width / height;
+  if (ratio < 0.795 || ratio > 1.915) throw new PlatformError(`The Instagram image is ${width}×${height}; Instagram needs an aspect ratio between 4:5 and 1.91:1.`, 'IMAGE_INVALID');
+  if (width < 320) throw new PlatformError(`The Instagram image is only ${width} px wide (minimum 320 px).`, 'IMAGE_INVALID');
+  return { width, height, bytes: buf.length };
+}
+
 /**
  * Instagram: create a media container (safe to repeat: unused containers expire after 24 h), wait
  * until it is FINISHED, then publish it. A container can be published only once, so retrying the
@@ -162,6 +294,7 @@ async function publishInstagram(token: string, igUserId: string, input: PublishI
   if (!input.imageUrl) throw new PlatformError('Instagram needs a JPEG image; this article has none usable.', 'NO_IMAGE');
   let containerId = existingContainer || '';
   if (!containerId) {
+    await checkInstagramImage(input.imageUrl);
     const c = await metaPost(`${igUserId}/media`, token, { image_url: input.imageUrl, caption: input.text }, false);
     containerId = String(c?.id || '');
     if (!containerId) throw new PlatformError('Instagram returned no media container id.', 'BAD_RESPONSE', { retryable: true });

@@ -50,6 +50,7 @@ router.get('/settings', requirePermission('social.manage'), ctrl.settings);
 router.patch('/settings', requirePermission('social.manage'), validate({ body: socialSettingsSchema }), ctrl.updateSettings);
 router.get('/accounts', ctrl.accounts);
 router.post('/accounts/:platform/connect', requirePermission('social.manage'), platformLimiter, validate({ params: platformParams, body: connectSchema }), ctrl.connect);
+router.post('/accounts/:platform/connect-server', requirePermission('social.manage'), platformLimiter, validate({ params: platformParams }), ctrl.connectServer);
 router.post('/accounts/:platform/disconnect', requirePermission('social.manage'), validate({ params: platformParams }), ctrl.disconnect);
 router.post('/accounts/:platform/enabled', requirePermission('social.manage'), validate({ params: platformParams, body: enableSchema }), ctrl.setEnabled);
 router.post('/accounts/:platform/check', requirePermission('social.manage'), platformLimiter, validate({ params: platformParams }), ctrl.check);

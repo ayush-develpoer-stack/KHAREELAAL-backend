@@ -103,6 +103,21 @@ const schema = z.object({
   /** Optional: lets the server read token expiry (debug_token). Never sent to the browser. */
   META_APP_ID: optionalString,
   META_APP_SECRET: optionalString,
+  /**
+   * Optional server-side Meta credentials for "Connect using server credentials" in the admin panel.
+   * META_ACCESS_TOKEN may be a Page token or a user token (exchanged for a long-lived Page token when
+   * the app id/secret are set). It is only read on the server, encrypted into the database on
+   * connect, and never sent to the browser. The IDs pin which Page / Instagram account is accepted.
+   */
+  META_ACCESS_TOKEN: optionalString,
+  /** Numeric ids. A malformed value never stops the server: it is reported as invalid and ignored. */
+  FACEBOOK_PAGE_ID: optionalString,
+  INSTAGRAM_ACCOUNT_ID: optionalString,
+  /** Server-level kill switches. Unset or "true" = the admin switch decides; "false" = never publish there. */
+  FACEBOOK_PUBLISHING_ENABLED: optionalString,
+  INSTAGRAM_PUBLISHING_ENABLED: optionalString,
+  /** Tests only (NODE_ENV=test): fetch Instagram images for the pre-check from this origin instead of res.cloudinary.com. */
+  SOCIAL_TEST_IMAGE_ORIGIN: optionalString,
   LINKEDIN_API_BASE_URL: z.string().url().default('https://api.linkedin.com'),
   /** LinkedIn Marketing API version (YYYYMM). LinkedIn retires versions after about a year. */
   LINKEDIN_API_VERSION: z.string().regex(/^\d{6}$/).default('202611'),
@@ -186,6 +201,12 @@ export const env = {
   cloudinaryConfigured: Boolean(raw.CLOUDINARY_CLOUD_NAME && raw.CLOUDINARY_API_KEY && raw.CLOUDINARY_API_SECRET),
   openRouterConfigured: Boolean(raw.OPENROUTER_API_KEY),
   socialTokenSecret: raw.SOCIAL_TOKEN_SECRET && raw.SOCIAL_TOKEN_SECRET.length >= 32 ? raw.SOCIAL_TOKEN_SECRET : undefined,
+  /** false only when the server explicitly forbids publishing on that platform. */
+  socialPublishingAllowed: {
+    facebook: !/^(false|0|no|off)$/i.test(raw.FACEBOOK_PUBLISHING_ENABLED || ''),
+    instagram: !/^(false|0|no|off)$/i.test(raw.INSTAGRAM_PUBLISHING_ENABLED || ''),
+    linkedin: true,
+  } as Record<'facebook' | 'instagram' | 'linkedin', boolean>,
   publicSiteUrl: (raw.PUBLIC_SITE_URL || splitOrigins(raw.FRONTEND_URL)[0] || 'http://localhost:3000').replace(/\/$/, ''),
   newsCronSecret: raw.NEWS_AUTOMATION_CRON_SECRET && raw.NEWS_AUTOMATION_CRON_SECRET.length >= 32 ? raw.NEWS_AUTOMATION_CRON_SECRET : undefined,
   revalidateSecret: raw.REVALIDATE_SECRET && raw.REVALIDATE_SECRET.length >= 32 ? raw.REVALIDATE_SECRET : undefined,

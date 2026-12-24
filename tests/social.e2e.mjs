@@ -118,8 +118,29 @@ async function main() {
 
   /* ---------- accounts ---------- */
   console.log('\nAccounts');
+  const srv = ov.json?.data?.server;
+  check('server config: Meta variables reported as configured/missing only (no values)', srv && ['SOCIAL_TOKEN_SECRET', 'META_APP_ID', 'META_APP_SECRET', 'META_ACCESS_TOKEN', 'FACEBOOK_PAGE_ID', 'INSTAGRAM_ACCOUNT_ID'].every((k) => srv.variables[k] === 'configured') && ['configured', 'missing'].includes(srv.variables.FACEBOOK_PUBLISHING_ENABLED) && srv.facebookPageId === '111000111' && srv.publishingAllowed.facebook === true, srv);
+  check('overview never contains the server token or app secret', !hasToken(ov.text) && !ov.text.includes('0123456789abcdef0123456789abcdef'));
+  const noPages = await call('POST', `${S}/accounts/facebook/connect`, { body: { accessToken: 'fb-user-token-nopages-0123456789' } });
+  check('user token without Page access: clear error naming pages_show_list', noPages.status === 400 && noPages.json?.error?.code === 'PAGE_NOT_FOUND' && /pages_show_list/.test(noPages.json.error.message), noPages.json);
+  const noPerm = await call('POST', `${S}/accounts/facebook/connect`, { body: { accessToken: 'fb-page-token-noperm-0123456789' } });
+  check('Page token without pages_manage_posts: exact missing permission reported', noPerm.status === 400 && noPerm.json?.error?.code === 'PERMISSION_DENIED' && /pages_manage_posts/.test(noPerm.json.error.message) && !/pages_read_engagement/.test(noPerm.json.error.message), noPerm.json);
+  const igNoPerm = await call('POST', `${S}/accounts/instagram/connect`, { body: { accessToken: 'fb-page-token-noperm-0123456789' } });
+  check('Instagram without instagram_content_publish: exact missing permissions reported', igNoPerm.status === 400 && igNoPerm.json?.error?.code === 'PERMISSION_DENIED' && /instagram_content_publish/.test(igNoPerm.json.error.message), igNoPerm.json);
+  const revoked = await call('POST', `${S}/accounts/facebook/connect`, { body: { accessToken: 'fb-page-token-revoked-0123456789' } });
+  check('token Meta reports as invalid (debug_token) rejected', revoked.status === 400 && revoked.json?.error?.code === 'TOKEN_INVALID', revoked.json);
   const userTok = await call('POST', `${S}/accounts/facebook/connect`, { body: { accessToken: 'fb-user-token-0123456789abcdef' } });
-  check('personal user token rejected (Page token required)', userTok.status === 400 && userTok.json?.error?.code === 'WRONG_TOKEN_TYPE', userTok.json);
+  const exchange = (await stubCalls()).filter((c) => c.path === 'oauth/access_token' && c.params.fb_exchange_token === 'fb-user-token-0123456789abcdef');
+  check('user token: exchanged for a long-lived token, then the Page token is used', userTok.status === 200 && userTok.json?.data?.externalId === '111000111' && userTok.json.data.tokenLast4 === '6789' && userTok.json.data.tokenExpiresAt === null && exchange.length === 1 && exchange[0].params.grant_type === 'fb_exchange_token', { res: userTok.json, exchange: exchange.length });
+  check('exchange call carries no secret in the recorded log and the response no token', !hasToken(userTok.text));
+  const fbStored = await db.collection('socialaccounts').findOne({ platform: 'facebook' });
+  check('stored token is the derived Page token (encrypted)', fbStored?.tokenEnc?.startsWith('v1.') && !hasToken(fbStored.tokenEnc) && fbStored.tokenLast4 === '6789');
+  const fbSrv = await call('POST', `${S}/accounts/facebook/connect-server`, { body: {} });
+  check('"Connect using server credentials": Facebook Page from META_ACCESS_TOKEN + FACEBOOK_PAGE_ID', fbSrv.status === 200 && fbSrv.json?.data?.externalId === '111000111' && fbSrv.json.data.connected && !hasToken(fbSrv.text), fbSrv.json);
+  const igSrv = await call('POST', `${S}/accounts/instagram/connect-server`, { body: {} });
+  check('"Connect using server credentials": Instagram account pinned to INSTAGRAM_ACCOUNT_ID', igSrv.status === 200 && igSrv.json?.data?.externalId === '222000222' && igSrv.json.data.pageId === '111000111', igSrv.json);
+  const liSrv = await call('POST', `${S}/accounts/linkedin/connect-server`, { body: {} });
+  check('server credentials are refused for LinkedIn (400)', liSrv.status === 400, liSrv.json);
   const badTok = await call('POST', `${S}/accounts/facebook/connect`, { body: { accessToken: 'expired-token-0123456789abcdef' } });
   check('invalid token rejected with Meta error 190 mapped', badTok.status === 400 && badTok.json?.error?.code === 'TOKEN_INVALID', badTok.json);
   const fb = await call('POST', `${S}/accounts/facebook/connect`, { body: { accessToken: 'fb-page-token-0123456789abcdef' } });
@@ -200,6 +221,7 @@ async function main() {
   const igNow = await call('POST', `${S}/posts/${igPost._id}/publish`, { body: {} });
   check('Instagram "publish now": container → status check → media_publish → permalink', igNow.json?.data?.status === 'published' && igNow.json.data.url === 'https://www.instagram.com/p/media1/' && igNow.json.data.containerId, igNow.json);
   const igCalls = (await stubCalls()).filter((c) => c.api === 'graph' && c.path.startsWith('222000222/'));
+  check('Instagram image pre-checked (HTTPS JPEG fetched) before the container was created', (await stubCalls()).some((c) => c.api === 'image' && c.path.endsWith('/v1/news/park.jpg')));
   check('Instagram calls used the JPEG URL and the caption', igCalls.some((c) => c.path.endsWith('/media') && c.params.image_url === igPost.imageUrl && c.params.caption.includes(art3.title)) && igCalls.some((c) => c.path.endsWith('/media_publish')));
 
   const liNow = await call('POST', `${S}/posts/${liPost._id}/publish`, { body: {} });
@@ -245,6 +267,20 @@ async function main() {
   await call('PATCH', `${S}/posts/${igBad._id}`, { body: { caption: 'सुधारा गया कैप्शन' } });
   const igRetry = await call('POST', `${S}/posts/${igBad._id}/publish`, { body: {} });
   check('failed post fixed and retried → published', igRetry.json?.data?.status === 'published' && igRetry.json.data.attempts === 2, igRetry.json);
+
+  for (const [name, file, re] of [
+    ['missing image', 'notfound', /HTTP 404/],
+    ['portrait 1:2 image', 'tall', /4:5/],
+    ['PNG bytes behind a .jpg URL', 'pngfile', /not a JPEG/],
+  ]) {
+    const id = await article(`तस्वीर जाँच ${file}`, { image: { ...IMAGE, url: `https://res.cloudinary.com/khareelaal-test/image/upload/v1/news/${file}.png` } });
+    await waitFor(async () => (await postsOf(id)).length === 3);
+    const p = await postFor(id, 'instagram');
+    const mediaBefore = (await stubCalls()).filter((c) => c.path === '222000222/media').length;
+    const r = await call('POST', `${S}/posts/${p._id}/publish`, { body: {} });
+    const mediaAfter = (await stubCalls()).filter((c) => c.path === '222000222/media').length;
+    check(`Instagram ${name}: not published, IMAGE_INVALID with a clear reason, no container created`, r.json?.data?.status === 'failed' && r.json.data.errorCode === 'IMAGE_INVALID' && re.test(r.json.data.error) && mediaAfter === mediaBefore, r.json?.data && { status: r.json.data.status, code: r.json.data.errorCode, error: r.json.data.error });
+  }
 
   const a5 = await article('FB_DOWN जाँच');
   await waitFor(async () => (await postsOf(a5)).length === 3);

@@ -423,12 +423,28 @@ function aiReply(messages) {
 /* ---------- Meta Graph API + LinkedIn stubs (social media automation) ---------- */
 const socialCalls = [];
 const FB_PAGE = { id: '111000111', name: 'KHAREELAAL Test Page', category: 'Media/news company', instagram_business_account: { id: '222000222', username: 'khareelaal_test' } };
+const TEST_META_APP = { id: '1234567890', secret: '0123456789abcdef0123456789abcdef' };
+const META_SCOPES = ['pages_show_list', 'pages_read_engagement', 'pages_manage_posts', 'instagram_basic', 'instagram_content_publish'];
+// Images Instagram fetches (served for https://res.cloudinary.com/... via SOCIAL_TEST_IMAGE_ORIGIN).
+const sharpLib = (await import('sharp')).default;
+const TALL_JPEG = await sharpLib({ create: { width: 500, height: 1000, channels: 3, background: { r: 90, g: 120, b: 150 } } }).jpeg().toBuffer();
+const SQUARE_JPEG = await sharpLib({ create: { width: 1080, height: 1080, channels: 3, background: { r: 30, g: 140, b: 90 } } }).jpeg().toBuffer();
 let igContainerSeq = 0;
 let igMediaSeq = 0;
 const containers = new Map();
 function socialRoute(req, res, body) {
   const u = new URL(req.url, 'http://stub');
   if (u.pathname === '/__social') return json(res, 200, socialCalls), true;
+  if (u.pathname.startsWith('/cdn/')) {
+    socialCalls.push({ api: 'image', method: req.method, path: u.pathname });
+    if (u.pathname.includes('notfound')) return json(res, 404, { error: 'not found' }), true;
+    if (u.pathname.includes('pngfile')) {
+      res.writeHead(200, { 'Content-Type': 'image/jpeg' });
+      return res.end(Buffer.from(STUB_PNG, 'base64')), true;
+    }
+    res.writeHead(200, { 'Content-Type': 'image/jpeg' });
+    return res.end(u.pathname.includes('tall') ? TALL_JPEG : SQUARE_JPEG), true;
+  }
   const graph = u.pathname.match(/^\/graph\/(v\d+\.\d+)\/(.+)$/);
   if (graph) {
     const params = req.method === 'POST' ? new URLSearchParams(body) : u.searchParams;
@@ -436,11 +452,30 @@ function socialRoute(req, res, body) {
     const path = graph[2];
     const record = { api: 'graph', version: graph[1], method: req.method, path, params: Object.fromEntries([...params].filter(([k]) => k !== 'access_token')), tokenSent: Boolean(token) };
     socialCalls.push(record);
+    if (path === 'oauth/access_token') {
+      // Long-lived token exchange: authenticated by the app secret, not by an access token.
+      const ok = params.get('client_id') === TEST_META_APP.id && params.get('client_secret') === TEST_META_APP.secret && (params.get('fb_exchange_token') || '').startsWith('fb-user-token');
+      if (!ok) return json(res, 400, { error: { message: 'Error validating client secret.', type: 'OAuthException', code: 1 } }), true;
+      return json(res, 200, { access_token: `${params.get('fb_exchange_token')}-long`, token_type: 'bearer', expires_in: 5184000 }), true;
+    }
+    if (path === 'debug_token') {
+      if (token !== `${TEST_META_APP.id}|${TEST_META_APP.secret}`) return json(res, 400, { error: { message: 'Invalid app token', code: 190 } }), true;
+      const input = params.get('input_token') || '';
+      if (input.includes('revoked')) return json(res, 200, { data: { type: 'PAGE', is_valid: false, expires_at: 0, scopes: [] } }), true;
+      const scopes = input.includes('noperm') ? ['pages_show_list', 'pages_read_engagement'] : META_SCOPES;
+      return json(res, 200, { data: { app_id: TEST_META_APP.id, type: input.startsWith('fb-user-token') ? 'USER' : 'PAGE', is_valid: true, expires_at: 0, scopes, profile_id: FB_PAGE.id } }), true;
+    }
     if (!token.startsWith('fb-page-token') && !token.startsWith('fb-user-token')) return json(res, 400, { error: { message: 'Invalid OAuth access token - Cannot parse access token', type: 'OAuthException', code: 190 } }), true;
     if (req.method === 'GET' && path === 'me') {
       if (token.startsWith('fb-user-token')) return json(res, 200, { id: '999', name: 'Some Person' }), true;
       if (token.includes('noig')) return json(res, 200, { ...FB_PAGE, instagram_business_account: undefined }), true;
       return json(res, 200, FB_PAGE), true;
+    }
+    if (req.method === 'GET' && path === 'me/accounts') {
+      if (!token.startsWith('fb-user-token')) return json(res, 400, { error: { message: '(#100) Tried accessing nonexisting field (accounts) on node type (Page)', code: 100 } }), true;
+      if (token.includes('nopages')) return json(res, 200, { data: [] }), true;
+      // A long-lived user token yields a Page token that does not expire.
+      return json(res, 200, { data: [{ id: FB_PAGE.id, name: FB_PAGE.name, category: FB_PAGE.category, access_token: `fb-page-token-derived${token.endsWith('-long') ? '-longlived' : ''}-0123456789` }] }), true;
     }
     if (req.method === 'POST' && path === `${FB_PAGE.id}/feed`) {
       const msg = params.get('message') || '';
@@ -585,6 +620,13 @@ const serverEnv = {
   META_GRAPH_BASE_URL: `http://127.0.0.1:${STUB_PORT}/graph`,
   LINKEDIN_API_BASE_URL: `http://127.0.0.1:${STUB_PORT}/li`,
   SOCIAL_HTTP_TIMEOUT_MS: '2000',
+  META_APP_ID: TEST_META_APP.id,
+  META_APP_SECRET: TEST_META_APP.secret,
+  // Server-side credentials for "Connect using server credentials" (a user token, exchanged on connect).
+  META_ACCESS_TOKEN: 'fb-user-token-serverenv-0123456789',
+  FACEBOOK_PAGE_ID: '111000111',
+  INSTAGRAM_ACCOUNT_ID: '222000222',
+  SOCIAL_TEST_IMAGE_ORIGIN: `http://127.0.0.1:${STUB_PORT}/cdn`,
   PUBLIC_SITE_URL: 'https://khareelaal.test',
   // Featured images: Commons API stub; the built-in source catalog must not reach the internet in tests.
   WIKIMEDIA_API_URL: `http://127.0.0.1:${STUB_PORT}/commons/api.php`,
